@@ -10,6 +10,9 @@
 				],
 				"luci": [
 					"getInitList"
+				],
+				"luci.unravel": [
+					"scripts"
 				]
 			},
 			"uci": [
@@ -20,6 +23,9 @@
 			"ubus": {
 				"luci": [
 					"setInitAction"
+				],
+				"luci.unravel": [
+					"schema"
 				]
 			},
 			"uci": [

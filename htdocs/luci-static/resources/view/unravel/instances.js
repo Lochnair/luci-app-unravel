@@ -5,6 +5,7 @@
 'require ui';
 'require view';
 'require unravel.common as common';
+'require unravel.script as script';
 
 // Unfiltered, unlike network.getDevices(), which hides names matching
 // ^ifb\d+ and so also SQM's ifb4<wan> devices.
@@ -132,6 +133,24 @@ const PROTOCOLS = [
 	[ 'icmp-echo', _('ICMP echo') ]
 ];
 
+function ipv4(v) {
+	const m = v.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	return m != null && m.slice(1).every((o) => +o <= 255);
+}
+
+// As unravel parses it: an IPv4 address for ICMP, a socket address for IRTT.
+function validEndpoint(protocol, v) {
+	if (protocol !== 'irtt')
+		return ipv4(v) ? true : _('Expecting an IPv4 address');
+	const m = v.match(/^(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+)):(\d{1,5})$/);
+	const port = m ? +m[3] : 0;
+	if (m == null || (m[2] != null && !ipv4(m[2])) || (m[1] != null && !m[1].includes(':')))
+		return _('Expecting an address and port, e.g. 192.0.2.10:2112 or [2001:db8::1]:2112');
+	if (port < 1 || port > 65535)
+		return _('Expecting a port from 1 to 65535');
+	return true;
+}
+
 function reflectorSection(instance, type, title, description) {
 	const s = ownedSection(instance, 'reflectors', form.GridSection, type, title, description);
 	s.sortable = true;
@@ -150,40 +169,32 @@ function reflectorSection(instance, type, title, description) {
 		});
 	};
 
-	let o = s.option(form.Value, 'host', _('Host'));
-	o.datatype = 'host';
-	o.rmempty = false;
-
-	o = s.option(form.MultiValue, 'protocols', _('Protocols'),
-		_('What the host answers. ICMP uses IPv4 only; IRTT works over IPv4 and IPv6.'));
+	let o = s.option(form.ListValue, 'protocol', _('Protocol'),
+		_('How the reflector is probed. Add a row for each protocol a host answers.'));
 	for (const [ v, t ] of PROTOCOLS)
 		o.value(v, t);
 	o.rmempty = false;
-	o.create = false;
 
-	o = s.option(form.Value, 'country', _('Country'));
-	o.placeholder = _('any');
-	o.validate = (section_id, v) =>
-		(v == null || v === '' || /^[A-Za-z]{2}$/.test(v)) ? true : _('Expecting a two-letter country code');
-	o.textvalue = (section_id) => uci.get('unravel', section_id, 'country') ?? '-';
+	o = s.option(form.Value, 'endpoint', _('Endpoint'),
+		_('An IPv4 address for ICMP. For IRTT, the address and port, e.g. <code>192.0.2.10:2112</code> or <code>[2001:db8::1]:2112</code>.'));
+	o.rmempty = false;
+	o.validate = function(section_id, v) {
+		if (v == null || v === '')
+			return true;
+		return validEndpoint(this.section.formvalue(section_id, 'protocol'), v.trim());
+	};
 
-	o = s.option(form.Value, 'irtt_port', _('IRTT port'));
-	o.datatype = 'port';
-	o.placeholder = '2112';
-	o.depends({ protocols: 'irtt', '!contains': true });
-	o.modalonly = true;
-
-	o = s.option(form.Value, 'irtt_hmac', _('IRTT HMAC key'),
+	o = s.option(form.Value, 'authentication', _('IRTT HMAC key'),
 		_('Leave empty for unauthenticated sessions.'));
 	o.password = true;
-	o.depends({ protocols: 'irtt', '!contains': true });
+	o.depends('protocol', 'irtt');
 	o.modalonly = true;
 
 	return s;
 }
 
-function renderInstance(name, devices) {
-	const m = new form.Map('unravel', _('unRAVEL instance: %s').format(name));
+function renderInstance(name, devices, scripts) {
+	const m = common.ignoreHiddenErrors(new form.Map('unravel', _('unRAVEL instance: %s').format(name)));
 	const instance = m.section(form.NamedSection, name, 'instance');
 	let s, o;
 
@@ -196,48 +207,23 @@ function renderInstance(name, devices) {
 	generalFields(instance, devices);
 	s = ownedSection(instance, 'law', form.TypedSection, 'law', null,
 		_('The control law decides the shaper rates from the delay and load measurements.'));
-	common.addLawFields(s);
+	common.addLawFields(s, scripts);
 
 	// Reflector selection
 	s = ownedSection(instance, 'reflectors', form.TypedSection, 'reflectors', _('Reflector selection'),
 		_('How many reflectors are used and where they come from.'));
 
-	o = s.option(form.DynamicList, 'files', _('Reflector files'),
-		_('CSV inventories to load, in addition to the inline reflectors below. Empty means the packaged <code>/etc/unravel/reflectors.csv</code>.'));
-	o.placeholder = '/etc/unravel/reflectors.csv';
+	o = s.option(form.DynamicList, 'files', _('Reflector pool files'),
+		_('JSON files to load in addition to the reflectors below. Each holds an array of entries with <code>protocol</code>, <code>endpoint</code> and, for IRTT, an optional <code>authentication</code>.'));
+	o.placeholder = '/etc/unravel/pool.json';
 	o.datatype = 'string';
-	o.depends('_load_files', '1');
-	o.retain = true;
+	// An earlier format stored `none` for "no files".
 	o.cfgvalue = function(section_id) {
 		const v = uci.get('unravel', section_id, 'files');
 		return (v === 'none') ? [] : L.toArray(v);
 	};
 	o.validate = (section_id, v) =>
 		(v == null || v === '' || v[0] === '/') ? true : _('Expecting an absolute path');
-
-	// UCI drops empty options, so unravel takes `option files 'none'` to
-	// mean "load no files". This is declared after `files` so that, on
-	// save, the list is written before this decides about `none`.
-	o = s.option(form.Flag, '_load_files', _('Load reflector files'),
-		_('Off: use only the built-in bootstrap hosts and the inline reflectors below.'));
-	o.default = '1';
-	o.cfgvalue = (section_id) =>
-		(uci.get('unravel', section_id, 'files') === 'none') ? '0' : '1';
-	o.write = (section_id, v) => {
-		if (v === '0')
-			uci.set('unravel', section_id, 'files', 'none');
-		else if (uci.get('unravel', section_id, 'files') === 'none')
-			uci.unset('unravel', section_id, 'files');
-	};
-	o.remove = (section_id) => {
-		if (uci.get('unravel', section_id, 'files') === 'none')
-			uci.unset('unravel', section_id, 'files');
-	};
-
-	o = s.option(form.DynamicList, 'countries', _('Countries'),
-		_('Only use reflectors from these countries (ISO 3166-1 alpha-2 codes, e.g. <code>NO</code>). Empty means any.'));
-	o.validate = (section_id, v) =>
-		(v == null || v === '' || /^[A-Za-z]{2}$/.test(v)) ? true : _('Expecting a two-letter country code');
 
 	o = value(s, 'num_reflectors', _('Active reflectors'), '5', 'range(1,255)',
 		_('Reflectors whose measurements feed the law.'));
@@ -309,13 +295,12 @@ function renderInstance(name, devices) {
 		o.depends('enabled', '1');
 	}
 
-	reflectorSection(instance, 'reflector', _('Additional reflectors'),
-		_('Added to this instance\'s inventory from the reflector files.'));
-	reflectorSection(instance, 'bootstrap_reflector', _('Bootstrap reflectors'),
-		_('The first reflectors tried at startup. Any entry here replaces the built-in set (global.irtt.lochnair.net, 9.9.9.9, 94.140.14.14 and 74.82.42.42).'));
+	reflectorSection(instance, 'reflector', _('Reflectors'),
+		_('This instance\'s reflectors, joined by the entries of its pool files. unravel picks the active ones and their replacements from these.'));
 
 	return m.render().then((node) => E([], [
 		E('p', {}, E('a', { href: instancesUrl() }, _('Back to instances'))),
+		common.legacyWarning(),
 		node
 	]));
 }
@@ -324,18 +309,19 @@ return view.extend({
 	load() {
 		return Promise.all([
 			L.resolveDefault(callNetworkDevices(), {}),
+			script.listScripts(),
 			uci.load('unravel')
 		]);
 	},
 
-	render([ devices ]) {
+	render([ devices, scripts ]) {
 		const name = new URLSearchParams(window.location.search).get('instance');
 		const selected = name != null ? uci.get('unravel', name) : null;
 		if (selected?.['.type'] === 'instance' && !selected['.anonymous'])
-			return renderInstance(name, devices);
+			return renderInstance(name, devices, scripts);
 
-		const m = new form.Map('unravel', _('unRAVEL instances'),
-			_('Each instance controls the CAKE shapers of one WAN and runs as its own process.'));
+		const m = common.ignoreHiddenErrors(new form.Map('unravel', _('unRAVEL instances'),
+			_('Each instance controls the CAKE shapers of one WAN and runs as its own process.')));
 		const s = m.section(form.GridSection, 'instance', _('Instances'));
 		s.anonymous = false;
 		s.addremove = true;
@@ -385,11 +371,8 @@ return view.extend({
 
 		o = s.option(form.DummyValue, '_law', _('Law'));
 		o.modalonly = false;
-		o.textvalue = (section_id) => {
-			const law = common.ownedSections('law', section_id)[0]?.type ?? 'sqma';
-			return common.LAWS[law]?.title ?? law;
-		};
+		o.textvalue = (section_id) => common.lawTitle(common.ownedSections('law', section_id)[0]);
 
-		return m.render();
+		return m.render().then((node) => E([], [ common.legacyWarning(), node ]));
 	}
 });

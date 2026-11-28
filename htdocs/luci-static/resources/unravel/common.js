@@ -1,9 +1,14 @@
 'use strict';
 'require baseclass';
+'require dom';
 'require form';
 'require uci';
+'require ui';
+'require unravel.script as script';
 
 // Every section of these types belongs to exactly one instance.
+// bootstrap_reflector is gone from unravel, but an instance's leftover
+// sections are still removed with it.
 const OWNED_TYPES = [ 'law', 'reflectors', 'output', 'observability', 'reflector', 'bootstrap_reflector' ];
 
 function ownedSections(type, instance) {
@@ -63,17 +68,12 @@ const LAWS = {
 		title: _('Script'),
 		fields: [
 			{ name: 'path', title: _('Script'), required: true,
-			  placeholder: '/etc/unravel/law.lua',
-			  validate: (v) => (v == null || v === '' || /^\/.+\.lua$/.test(v))
+			  validate: (v) => (v == null || v === '' || script.scriptPath(v))
 				? true : _('Expecting an absolute path to a .lua file'),
-			  description: _('Lua script implementing the law. Needs an unravel build with script support.') }
-		],
-		// Every other option in the section is the script's own configuration.
-		freeform: true
+			  description: _('Lua script implementing the law. Its options are read from the script itself.') }
+		]
 	}
 };
-
-const LAW_OPTIONS_RESERVED = [ 'instance', 'type', 'path' ];
 
 function validateNewName(name) {
 	if (name == null || name === '')
@@ -88,14 +88,15 @@ function validateNewName(name) {
 	return true;
 }
 
-function addLawFields(s) {
-	const opt = (cls, name, title) => s.option(cls, name, title);
-
-	let o = opt(form.ListValue, 'type', _('Law'));
+// `scripts` are offered as paths for the script law.
+function addLawFields(s, scripts) {
+	let o = s.option(form.ListValue, 'type', _('Law'));
 	for (const name in LAWS)
 		o.value(name, LAWS[name].title);
 	o.default = 'sqma';
 	o.rmempty = false;
+	// A law's options mean nothing to another law. The script options
+	// field removes the options its script doesn't declare.
 	o.write = function(section_id, value) {
 		const section = uci.get('unravel', section_id);
 		if ((section.type ?? 'sqma') !== value) {
@@ -110,11 +111,11 @@ function addLawFields(s) {
 	for (const law in LAWS) {
 		for (const f of LAWS[law].fields) {
 			if (f.flag) {
-				o = opt(form.Flag, f.name, f.title);
+				o = s.option(form.Flag, f.name, f.title);
 				o.default = f.default;
 			}
 			else {
-				o = opt(form.Value, f.name, f.unit ? '%s (%s)'.format(f.title, f.unit) : f.title);
+				o = s.option(form.Value, f.name, f.unit ? '%s (%s)'.format(f.title, f.unit) : f.title);
 				o.placeholder = f.placeholder ?? f.default;
 				if (f.datatype)
 					o.datatype = f.datatype;
@@ -126,96 +127,96 @@ function addLawFields(s) {
 			o.depends('type', law);
 			o.retain = true;
 		}
-
-		if (LAWS[law].freeform) {
-			o = opt(FreeformOptions, '_freeform', _('Script options'));
-			o.description = _('One option per line as <code>name = value</code>. Repeat a name to make a list. Use JSON quotes for a value that contains a line break. These are passed to the script\'s <code>init</code> as its config.');
-			o.depends('type', law);
-			o.retain = true;
-		}
 	}
+
+	const path = s.children.find((c) => c.option === 'path' && c.deps.some((d) => d.type === 'script'));
+	for (const p of scripts ?? [])
+		path.value(p);
+
+	const options = s.option(script.ScriptOptions, '_script');
+	options.depends('type', 'script');
+	// Only the script options are replaced; nothing is staged.
+	path.onchange = (ev, section_id, value) => options.reload(section_id, value);
 }
 
-// Edits every option of a `law` section that is not one of the selected
-// law's fields, as `name = value` lines. A script law takes arbitrary
-// options, so they cannot be fixed form fields.
-const FreeformOptions = form.TextValue.extend({
-	__init__() {
-		this.super('__init__', arguments);
-		this.rows = 6;
-		this.monospace = true;
-		this.optional = true;
-	},
+// The section types unravel's OpenWrt converter reads. Any other type, or
+// a section that names no instance, stops every instance from starting.
+const SECTION_TYPES = [ 'instance', 'law', 'reflectors', 'reflector', 'output', 'observability' ];
+const OLD_OPTIONS = {
+	reflector: [ 'host', 'protocols', 'country', 'irtt_port', 'irtt_hmac' ],
+	reflectors: [ 'countries' ]
+};
+const MIGRATION_URL = 'https://github.com/Lochnair/unravel/blob/master/MIGRATION.md';
 
-	_extraOptions(section_id) {
-		const s = uci.get('unravel', section_id) ?? {};
-		const law = LAWS[s.type ?? 'sqma'];
-		const known = new Set(LAW_OPTIONS_RESERVED.concat(law ? law.fields.map((f) => f.name) : []));
-		return Object.keys(s).filter((k) => k[0] !== '.' && !known.has(k)).sort();
-	},
-
-	cfgvalue(section_id) {
-		const s = uci.get('unravel', section_id) ?? {};
-		const lines = [];
-		for (const k of this._extraOptions(section_id)) {
-			const values = Array.isArray(s[k]) ? s[k] : [ s[k] ];
-			for (const v of values)
-				lines.push('%s = %s'.format(k, /[\r\n]|^"/.test(v) ? JSON.stringify(v) : v));
-		}
-		return lines.join('\n');
-	},
-
-	_parse(value) {
-		const opts = Object.create(null);
-		const lines = (value ?? '').split(/\n/);
-		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i].trimStart();
-			if (line === '' || line[0] === '#')
-				continue;
-			const m = line.match(/^([A-Za-z0-9_]+)[ \t]*=[ \t]?(.*)$/s);
-			if (!m)
-				return _('Line %d: expecting name = value, with letters, digits or underscores in the name').format(i + 1);
-			if (LAW_OPTIONS_RESERVED.includes(m[1]))
-				return _('Line %d: "%s" is managed by the form').format(i + 1, m[1]);
-			let entry = m[2];
-			if (entry.startsWith('"')) {
-				try {
-					entry = JSON.parse(entry);
-				}
-				catch (error) {
-					return _('Invalid quoted value on line %d').format(i + 1);
-				}
-			}
-			if (entry === '')
-				return _('Line %d: UCI cannot store an empty value').format(i + 1);
-			(opts[m[1]] = opts[m[1]] ?? []).push(entry);
-		}
-		return opts;
-	},
-
-	validate(section_id, value) {
-		const parsed = this._parse(value);
-		return (typeof parsed === 'string') ? parsed : true;
-	},
-
-	write(section_id, value) {
-		const opts = this._parse(value);
-		if (typeof opts === 'string')
-			return;
-		for (const k of this._extraOptions(section_id))
-			if (!(k in opts))
-				uci.unset('unravel', section_id, k);
-		for (const k in opts) {
-			const wasList = Array.isArray(uci.get('unravel', section_id, k));
-			uci.set('unravel', section_id, k, wasList || opts[k].length > 1 ? opts[k] : opts[k][0]);
-		}
-	},
-
-	remove(section_id) {
-		for (const k of this._extraOptions(section_id))
-			uci.unset('unravel', section_id, k);
+// What in the unravel configuration the current unravel rejects.
+function legacyProblems() {
+	const problems = [];
+	const instances = uci.sections('unravel', 'instance')
+		.filter((s) => !s['.anonymous']).map((s) => s['.name']);
+	for (const s of uci.sections('unravel')) {
+		const name = s['.name'], type = s['.type'];
+		const old = (OLD_OPTIONS[type] ?? []).filter((o) => o in s);
+		if (!SECTION_TYPES.includes(type))
+			problems.push(_('%s: section type "%s" is no longer read').format(name, type));
+		else if (type === 'instance' && s['.anonymous'])
+			problems.push(_('%s: instance sections need a name').format(name));
+		else if (type !== 'instance' && !instances.includes(s.instance))
+			problems.push(_('%s: belongs to no named instance').format(name));
+		else if (old.length)
+			problems.push(_('%s: old options %s').format(name, old.join(', ')));
+		else if (type === 'reflector' && (s.protocol == null || s.endpoint == null))
+			problems.push(_('%s: a reflector needs a protocol and an endpoint').format(name));
 	}
-});
+	return problems;
+}
+
+function legacyWarning() {
+	const problems = legacyProblems();
+	if (!problems.length)
+		return E([]);
+	return E('div', { 'class': 'alert-message warning' }, [
+		E('p', {}, [
+			_('unravel won\'t start any instance until these are fixed. The migration notes say how: '),
+			E('a', { 'href': MIGRATION_URL, 'target': '_blank', 'rel': 'noreferrer' }, [ 'MIGRATION.md' ])
+		]),
+		E('ul', {}, problems.map((p) => E('li', {}, [ p ])))
+	]);
+}
+
+function lawTitle(section) {
+	const law = section?.type ?? 'sqma';
+	if (law === 'script' && section.path)
+		return '%s (%s)'.format(LAWS.script.title, section.path.replace(/^.*\//, ''));
+	return LAWS[law]?.title ?? law;
+}
+
+// LuCI counts the invalid inputs of fields hidden by their dependencies in
+// a tab's error count, though saving skips hidden fields: enabling
+// observability and disabling it again left the empty host counted. Hidden
+// fields drop their invalid mark, and are validated again when shown.
+function ignoreHiddenErrors(m) {
+	const cleared = new Set();
+	m.checkDepends = function(ev, n) {
+		form.Map.prototype.checkDepends.call(this, ev, n);
+		if (n != null || !this.root)
+			return;
+		for (const field of this.root.querySelectorAll('[data-field]')) {
+			const cbid = field.getAttribute('data-field');
+			if (field.closest('.hidden')) {
+				const invalid = field.querySelectorAll('.cbi-input-invalid');
+				invalid.forEach((e) => e.classList.remove('cbi-input-invalid'));
+				if (invalid.length)
+					cleared.add(cbid);
+			}
+			else if (cleared.delete(cbid)) {
+				const option = dom.findClassInstance(field);
+				option?.triggerValidation?.(cbid.split('.')[2]);
+			}
+		}
+		ui.tabs.updateTabs(ev, this.root);
+	};
+	return m;
+}
 
 function formatKbits(kbits) {
 	if (kbits == null || isNaN(kbits))
@@ -234,5 +235,8 @@ return baseclass.extend({
 	removeOwnedSections,
 	validateNewName,
 	addLawFields,
+	legacyWarning,
+	lawTitle,
+	ignoreHiddenErrors,
 	formatKbits
 });

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+'use strict';
+
+// Lets LuCI read the options a script law declares. Loading a script runs
+// its top-level Lua as root, so only root-owned scripts in the law
+// directories are inspected, with a fixed command and a clean environment,
+// as the OpenWrt converter runs it.
+
+import { lsdir, popen, realpath, stat } from 'fs';
+
+const PROGRAM = '/usr/sbin/unravel';
+const DIRECTORIES = [ '/usr/share/unravel/laws', '/etc/unravel' ];
+const NAME = /^[A-Za-z0-9._-]+\.lua$/;
+// Group and world write bits (0o022).
+const WRITABLE = 18;
+const MAX_ERROR = 512;
+
+// Why `path` can't be inspected, or null if it can.
+function refusal(path) {
+	if (type(path) != 'string' || substr(path, 0, 1) != '/')
+		return 'Expecting an absolute path';
+	const slash = rindex(path, '/');
+	const dir = substr(path, 0, slash), name = substr(path, slash + 1);
+	if (!match(name, NAME) || !(dir in DIRECTORIES))
+		return sprintf('Only scripts in %s can be inspected', join(' or ', DIRECTORIES));
+	const st = stat(path);
+	if (st == null)
+		return 'No such script';
+	if (realpath(path) != path)
+		return 'The script must not be a link or contain ..';
+	if (st.type != 'file')
+		return 'Not a regular file';
+	if (st.uid != 0 || (st.mode & WRITABLE))
+		return 'The script must be owned by root and writable only by root';
+	return null;
+}
+
+const methods = {
+	scripts: {
+		call: function() {
+			const scripts = [];
+			for (let dir in DIRECTORIES)
+				for (let name in sort(lsdir(dir) ?? []))
+					if (match(name, NAME) && refusal(dir + '/' + name) == null)
+						push(scripts, dir + '/' + name);
+			return { scripts };
+		}
+	},
+
+	schema: {
+		args: { path: 'path' },
+		call: function(req) {
+			const path = req.args?.path;
+			const refused = refusal(path);
+			if (refused != null)
+				return { error: refused };
+
+			// `path` holds only the characters NAME and DIRECTORIES allow,
+			// so quoting it is enough for the shell.
+			const process = popen(sprintf("/usr/bin/env -i %s --config-schema --script '%s' 2>&1", PROGRAM, path), 'r');
+			if (!process)
+				return { error: 'Cannot run ' + PROGRAM };
+			const output = process.read('all') ?? '';
+			if (process.close() != 0)
+				return { error: trim(substr(output, 0, MAX_ERROR)) || 'unravel could not read the script' };
+
+			let schema;
+			try {
+				schema = json(output)?.properties?.law?.properties?.script;
+			}
+			catch (e) {
+				schema = null;
+			}
+			if (type(schema?.properties) != 'object')
+				return { error: 'This unravel does not describe script options' };
+			return { schema };
+		}
+	}
+};
+
+return { 'luci.unravel': methods };
