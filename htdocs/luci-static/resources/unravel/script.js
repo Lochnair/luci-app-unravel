@@ -163,8 +163,12 @@ function check(node, text) {
 			if (typeof node[keyword] === 'number' && !holds(node[keyword]))
 				return message.format(node[keyword]);
 	}
+	// The UCI spellings of a boolean are compared as on or off.
+	const flag = BOOLEANS[value.trim().toLowerCase()];
 	if (Array.isArray(node.enum) && !node.enum.some((c) =>
-		typeof c === 'number' ? NUMBER.test(value) && +value === c : `${c}` === value))
+		typeof c === 'number' ? NUMBER.test(value) && +value === c
+		: typeof c === 'boolean' ? flag === (c ? '1' : '0')
+		: `${c}` === value))
 		return _('Must be one of %s').format(node.enum.map(show).join(', '));
 	return true;
 }
@@ -408,8 +412,12 @@ const ScriptOptions = form.Value.extend({
 			const choices = dict();
 			choices[''] = hasDefault ? _('Default (%s)').format(show(node.default)) : _('Default');
 			if (type === 'boolean') {
-				choices['1'] = _('On');
-				choices['0'] = _('Off');
+				// An enum can allow only one of them.
+				const allowed = (c) => !Array.isArray(node.enum) || node.enum.includes(c);
+				if (allowed(true))
+					choices['1'] = _('On');
+				if (allowed(false))
+					choices['0'] = _('Off');
 			}
 			else {
 				for (const c of node.enum)
