@@ -3,6 +3,7 @@
 'require rpc';
 'require uci';
 'require ui';
+'require validation';
 'require view';
 'require unravel.common as common';
 'require unravel.script as script';
@@ -133,18 +134,13 @@ const PROTOCOLS = [
 	[ 'icmp-echo', _('ICMP echo') ]
 ];
 
-function ipv4(v) {
-	const m = v.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-	return m != null && m.slice(1).every((o) => +o <= 255);
-}
-
 // As unravel parses it: an IPv4 address for ICMP, a socket address for IRTT.
 function validEndpoint(protocol, v) {
 	if (protocol !== 'irtt')
-		return ipv4(v) ? true : _('Expecting an IPv4 address');
+		return validation.parseIPv4(v) ? true : _('Expecting an IPv4 address');
 	const m = v.match(/^(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+)):(\d{1,5})$/);
 	const port = m ? +m[3] : 0;
-	if (m == null || (m[2] != null && !ipv4(m[2])) || (m[1] != null && !m[1].includes(':')))
+	if (m == null || (m[2] != null && !validation.parseIPv4(m[2])) || (m[1] != null && !validation.parseIPv6(m[1])))
 		return _('Expecting an address and port, e.g. 192.0.2.10:2112 or [2001:db8::1]:2112');
 	if (port < 1 || port > 65535)
 		return _('Expecting a port from 1 to 65535');

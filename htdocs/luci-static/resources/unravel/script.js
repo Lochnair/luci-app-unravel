@@ -403,9 +403,9 @@ const ScriptOptions = form.Value.extend({
 
 		const value = Array.isArray(stored) ? stored[0] : stored;
 		if (type === 'boolean' || Array.isArray(node.enum)) {
-			// ui.Select calls choices.hasOwnProperty(), so this keeps its
-			// prototype and is only checked for own keys.
-			const choices = {};
+			// Choice keys come from the script, so any name, hasOwnProperty
+			// included, can be one.
+			const choices = dict();
 			choices[''] = hasDefault ? _('Default (%s)').format(show(node.default)) : _('Default');
 			if (type === 'boolean') {
 				choices['1'] = _('On');
@@ -417,13 +417,18 @@ const ScriptOptions = form.Value.extend({
 			}
 			// A stored value outside the choices stays visible, and invalid.
 			const selected = (type === 'boolean' && value != null) ? (BOOLEANS[`${value}`.trim().toLowerCase()] ?? value) : value;
-			if (selected != null && !Object.prototype.hasOwnProperty.call(choices, selected))
+			if (selected != null && !(selected in choices))
 				choices[selected] = selected;
-			return new ui.Select(selected ?? '', choices, {
+			// ui.Select's constructor calls choices.hasOwnProperty(''), which
+			// a choice of that name would shadow. Its other methods only
+			// read the keys, so the choices are handed over afterwards.
+			const select = new ui.Select(selected ?? '', { '': choices[''] }, {
 				id,
 				sort: Object.keys(choices),
 				validate: validator(node)
 			});
+			select.choices = choices;
+			return select;
 		}
 
 		return new ui.Textfield(value ?? '', {
