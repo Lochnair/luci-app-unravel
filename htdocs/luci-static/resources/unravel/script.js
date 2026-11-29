@@ -442,12 +442,16 @@ const ScriptOptions = form.Value.extend({
 			return select;
 		}
 
-		return new ui.Textfield(value ?? '', {
+		const options = {
 			id,
 			optional: true,
 			placeholder: hasDefault ? show(node.default) : null,
 			validate: validator(node)
-		});
+		};
+		// A text input drops line breaks, which the next save would write.
+		if (typeof value === 'string' && /[\r\n]/.test(value))
+			return new ui.Textarea(value, Object.assign(options, { rows: value.split(/\r\n?|\n/).length }));
+		return new ui.Textfield(value ?? '', options);
 	},
 
 	// The inputs as UCI values: a string or list, '' or [] for unset.
@@ -535,7 +539,9 @@ const ScriptOptions = form.Value.extend({
 				if (current != null)
 					uci.unset('unravel', section_id, f.uci);
 			}
-			else if (f.list ? !sameValue(L.toArray(current), value) : !sameValue(current, value)) {
+			// A textarea reads line breaks back as \n.
+			else if (f.list ? !sameValue(L.toArray(current), value)
+			         : !sameValue(current, value) && !(typeof current === 'string' && current.replace(/\r\n?/g, '\n') === value)) {
 				// Booleans keep the spelling they were stored with.
 				if (singleType(f.node) === 'boolean' && current != null && !Array.isArray(current)
 				    && BOOLEANS[`${current}`.trim().toLowerCase()] === value)
