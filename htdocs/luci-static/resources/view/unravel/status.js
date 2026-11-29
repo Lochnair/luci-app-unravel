@@ -9,11 +9,6 @@
 
 const POLL_INTERVAL = 2;
 
-const DIRECTIONS = [
-	{ dir: 'download', title: _('Download') },
-	{ dir: 'upload', title: _('Upload') }
-];
-
 function formatDelay(us) {
 	if (us == null || isNaN(us))
 		return '-';
@@ -39,12 +34,6 @@ const PLOTS = [
 	  format: formatDelay, floor: 1000, optional: true,
 	  refs: (d) => d.delay_threshold_us != null ? [ [ d.delay_threshold_us, _('threshold') ] ] : [] }
 ];
-
-const PROTOCOLS = {
-	'icmp-echo': _('ICMP echo'),
-	'icmp-timestamps': _('ICMP timestamps'),
-	'irtt': 'IRTT'
-};
 
 const ONE_WAY = {
 	usable: _('usable'),
@@ -216,8 +205,8 @@ function drawPlot(p, values, capacity, perMinute, last, refs) {
 	p.refs.replaceChildren(...dashed);
 }
 
-function cell(title, content, cls) {
-	return E('td', { 'class': 'td' + (cls ? ' ' + cls : ''), 'data-title': title }, content);
+function cell(title, content) {
+	return E('td', { 'class': 'td', 'data-title': title }, content);
 }
 
 return view.extend({
@@ -234,15 +223,16 @@ return view.extend({
 	// Refreshes until `done(statuses)` holds, for up to `tries` seconds.
 	// The init script returns once procd has signalled the instances, and
 	// an instance keeps answering on ubus while it shuts down.
-	waitFor(done, tries) {
-		return this.refresh().then((sts) => {
-			if (done(sts) || tries <= 0)
-				return done(sts);
-			return new Promise((r) => setTimeout(r, 1000)).then(() => this.waitFor(done, tries - 1));
-		});
+	async waitFor(done, tries) {
+		while (!done(await this.refresh())) {
+			if (tries-- <= 0)
+				return false;
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+		}
+		return true;
 	},
 
-	handleAction(action) {
+	async handleAction(action) {
 		const startedAt = Date.now() / 1000;
 		const expect = {
 			stop: [ (sts) => sts.every((s) => !s), _('unRAVEL is still running. Check the system log.') ],
@@ -252,21 +242,18 @@ return view.extend({
 		}[action];
 
 		this.busy = true;
-		return callInitAction('unravel', action).then((ok) => {
-			if (!ok)
+		try {
+			if (!await callInitAction('unravel', action))
 				throw new Error(_('The init script failed to %s unRAVEL.').format(action));
-			if (expect)
-				return this.waitFor(expect[0], 10).then((reached) => {
-					if (!reached)
-						throw new Error(expect[1]);
-				});
-		}).catch((e) => {
+			if (expect && !await this.waitFor(expect[0], 10))
+				throw new Error(expect[1]);
+		}
+		catch (e) {
 			ui.addTimeLimitedNotification(null, E('p', e.message), 8000, 'danger');
-		}).then(() => L.resolveDefault(callInitList('unravel'), {})).then((init) => {
-			this.init = init;
-			this.busy = false;
-			this.renderControls();
-		});
+		}
+		this.init = await L.resolveDefault(callInitList('unravel'), {});
+		this.busy = false;
+		this.renderControls();
 	},
 
 	renderControls() {
@@ -322,7 +309,7 @@ return view.extend({
 			reflectors: E('div')
 		};
 
-		const body = DIRECTIONS.map(({ dir }) => {
+		const body = common.DIRECTIONS.map(({ dir }) => {
 			const d = pane.directions[dir] = {
 				title: E('h3', {}, ''),
 				plots: PLOTS.map(createPlot),
@@ -380,7 +367,7 @@ return view.extend({
 		const capacity = Math.max(2, Math.round((hist?.window || 600) / interval));
 		const perMinute = 60 / interval;
 
-		for (const { dir, title } of DIRECTIONS) {
+		for (const { dir, title } of common.DIRECTIONS) {
 			const d = pane.directions[dir], cur = st[dir], h = hist?.[dir];
 			d.missing.style.display = cur ? 'none' : '';
 			d.content.style.display = cur ? '' : 'none';
@@ -444,7 +431,7 @@ return view.extend({
 				const role = r.role === 'active' ? _('Active') : _('Candidate');
 				return E('tr', { 'class': 'tr cbi-rowstyle-%d'.format(i % 2 + 1), style: r.ready ? '' : 'opacity:.6' }, [
 					cell(heads[0], E('code', {}, r.reflector)),
-					cell(heads[1], PROTOCOLS[r.protocol] ?? r.protocol),
+					cell(heads[1], common.PROTOCOLS[r.protocol] ?? r.protocol),
 					cell(heads[2], r.ready ? E('strong', {}, role) : _('%s (starting)').format(role)),
 					cell(heads[3], r.probes ? '%s (%d)'.format(formatPercent(r.loss_pct), r.probes) : '-'),
 					cell(heads[4], formatDelay(r.rtt_us)),
@@ -464,7 +451,7 @@ return view.extend({
 		dom.content(pane.info, [
 			badge(pane.enabled, st),
 			st ? E('span', { style: 'opacity:.75' }, [
-				_('%s law').format(common.LAWS[st.law]?.title ?? st.law),
+				_('%s law').format(common.LAW_TITLES[st.law] ?? st.law),
 				' · ', _('%d reflectors').format(st.reflectors),
 				' · ', _('up %s').format(formatDuration(st.uptime)),
 				' · ', 'v' + st.version
@@ -527,6 +514,7 @@ return view.extend({
 
 		return E([], [
 			E('h2', {}, _('unRAVEL')),
+			common.legacyWarning(),
 			this.controlsEl,
 			map
 		]);

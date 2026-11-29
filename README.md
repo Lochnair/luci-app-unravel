@@ -22,15 +22,18 @@ through `unravel --config-schema --script`, and shows a field for each with
 its title, unit, description and default. Values are checked against the
 script's bounds and choices before saving. Options left empty stay unset,
 so they follow the script's defaults, including when the script changes
-them. Choosing another script replaces only these fields; options the new
-script doesn't declare are listed and removed on save, since unravel won't
-start an instance with them. Use **Reload options** after editing a script.
+them. Enter lists one item per line. Order and repeated values are
+preserved. Use a JSON-quoted string for an item containing a line break.
+Choosing another script replaces its fields. Options the new script
+doesn't declare are listed and removed on save, since unravel won't start
+an instance with them. Use **Reload options** after editing a script.
 
 A table option is shown under its title, and stored as one UCI option per
 field: `download.delay_ms` is `option download_delay_ms`, as the converter
 reads it. Lists of tables, lists of lists, names UCI can't spell and names
 that would stand for two options can only be set in a JSON or TOML
-configuration; the page lists them. Rules between options, a script's
+configuration. The page lists fields it cannot edit and preserves their
+stored values. Rules between options, a script's
 `validate` hook, are only checked by unravel when the service is applied.
 
 Only root-owned scripts that only root can write, in

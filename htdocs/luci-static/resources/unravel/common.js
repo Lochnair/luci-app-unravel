@@ -6,6 +6,18 @@
 'require ui';
 'require unravel.script as script';
 
+const DIRECTIONS = [
+	{ dir: 'download', title: _('Download') },
+	{ dir: 'upload', title: _('Upload') }
+];
+
+const PROTOCOLS = {
+	__proto__: null,
+	'irtt': _('IRTT'),
+	'icmp-timestamps': _('ICMP timestamps'),
+	'icmp-echo': _('ICMP echo')
+};
+
 // Every section of these types belongs to exactly one instance.
 // bootstrap_reflector is gone from unravel, but an instance's leftover
 // sections are still removed with it.
@@ -28,52 +40,40 @@ function removeOwnedSections(instance) {
 }
 
 // Defaults and ranges follow SqmaSettings in unravel's src/law/sqma.rs.
-const LAWS = {
-	sqma: {
-		title: _('SQMA'),
-		fields: [
-			{ name: 'download_delay_ms', title: _('Download delay threshold'), unit: 'ms',
-			  default: '15', datatype: 'ufloat',
-			  description: _('Delay above baseline at which the download rate is cut.') },
-			{ name: 'upload_delay_ms', title: _('Upload delay threshold'), unit: 'ms',
-			  default: '15', datatype: 'ufloat',
-			  description: _('Delay above baseline at which the upload rate is cut.') },
-			{ name: 'high_load_level', title: _('High load level'),
-			  default: '0.8', datatype: 'ufloat',
-			  description: _('Fraction of the current rate in use above which the link counts as loaded, and the rate may be raised.') },
-			{ name: 'tick_interval', title: _('Tick interval'), unit: 's',
-			  default: '0.5', datatype: 'and(ufloat,min(0.001))',
-			  description: _('How often reflectors are probed and traffic is sampled.') },
-			{ name: 'min_change_interval', title: _('Minimum change interval'), unit: 's',
-			  default: '0.5', datatype: 'and(ufloat,min(0.001))',
-			  description: _('Shortest time between two rate changes.') },
-			{ name: 'speed_hist_size', title: _('Speed history size'),
-			  default: '100', datatype: 'and(uinteger,min(1))',
-			  description: _('Number of known-good rates remembered per direction.') },
-			{ name: 'low_load_level', title: _('Low load level'),
-			  default: '0.3', datatype: 'range(0,1)',
-			  description: _('Load at or below which the cut floor and idle recovery act.') },
-			{ name: 'low_load_cut_floor', title: _('Low load cut floor'),
-			  default: '0', datatype: 'and(ufloat,max(0.999999))',
-			  description: _('At low load, a single cut never takes the rate below this fraction of the current rate. 0 turns it off.') },
-			{ name: 'idle_recovery_percent', title: _('Idle recovery'), unit: '%',
-			  default: '0', datatype: 'range(0,100)',
-			  description: _('At low load and delay below the threshold, step the rate towards the median known-good rate by this percentage of the base rate per change. 0 turns it off.') },
-			{ name: 'save_history', title: _('Keep history across restarts'), flag: true,
-			  default: '0',
-			  description: _('Save the known-good rates in the output folder and read them back at startup if they are under 6 hours old.') }
-		]
-	},
-	script: {
-		title: _('Script'),
-		fields: [
-			{ name: 'path', title: _('Script'), required: true,
-			  validate: (v) => (v == null || v === '' || script.scriptPath(v))
-				? true : _('Expecting an absolute path to a .lua file'),
-			  description: _('Lua script implementing the law. Its options are read from the script itself.') }
-		]
-	}
-};
+const SQMA_FIELDS = [
+	{ name: 'download_delay_ms', title: _('Download delay threshold'), unit: 'ms',
+	  default: '15', datatype: 'ufloat',
+	  description: _('Delay above baseline at which the download rate is cut.') },
+	{ name: 'upload_delay_ms', title: _('Upload delay threshold'), unit: 'ms',
+	  default: '15', datatype: 'ufloat',
+	  description: _('Delay above baseline at which the upload rate is cut.') },
+	{ name: 'high_load_level', title: _('High load level'),
+	  default: '0.8', datatype: 'ufloat',
+	  description: _('Fraction of the current rate in use above which the link counts as loaded, and the rate may be raised.') },
+	{ name: 'tick_interval', title: _('Tick interval'), unit: 's',
+	  default: '0.5', datatype: 'and(ufloat,min(0.001))',
+	  description: _('How often reflectors are probed and traffic is sampled.') },
+	{ name: 'min_change_interval', title: _('Minimum change interval'), unit: 's',
+	  default: '0.5', datatype: 'and(ufloat,min(0.001))',
+	  description: _('Shortest time between two rate changes.') },
+	{ name: 'speed_hist_size', title: _('Speed history size'),
+	  default: '100', datatype: 'and(uinteger,min(1))',
+	  description: _('Number of known-good rates remembered per direction.') },
+	{ name: 'low_load_level', title: _('Low load level'),
+	  default: '0.3', datatype: 'range(0,1)',
+	  description: _('Load at or below which the cut floor and idle recovery act.') },
+	{ name: 'low_load_cut_floor', title: _('Low load cut floor'),
+	  default: '0', datatype: 'and(ufloat,max(0.999999))',
+	  description: _('At low load, a single cut never takes the rate below this fraction of the current rate. 0 turns it off.') },
+	{ name: 'idle_recovery_percent', title: _('Idle recovery'), unit: '%',
+	  default: '0', datatype: 'range(0,100)',
+	  description: _('At low load and delay below the threshold, step the rate towards the median known-good rate by this percentage of the base rate per change. 0 turns it off.') },
+	{ name: 'save_history', title: _('Keep history across restarts'), flag: true,
+	  default: '0',
+	  description: _('Save the known-good rates in the output folder and read them back at startup if they are under 6 hours old.') }
+];
+
+const LAW_TITLES = { __proto__: null, sqma: _('SQMA'), script: _('Script') };
 
 function validateNewName(name) {
 	if (name == null || name === '')
@@ -90,17 +90,16 @@ function validateNewName(name) {
 
 // `scripts` are offered as paths for the script law.
 function addLawFields(s, scripts) {
-	let o = s.option(form.ListValue, 'type', _('Law'));
-	for (const name in LAWS)
-		o.value(name, LAWS[name].title);
+	const o = s.option(form.ListValue, 'type', _('Law'));
+	for (const [ name, title ] of Object.entries(LAW_TITLES))
+		o.value(name, title);
 	o.default = 'sqma';
 	o.rmempty = false;
-	// A law's options mean nothing to another law. The script options
-	// field removes the options its script doesn't declare.
+	// Keep only the new law's static options when switching laws.
 	o.write = function(section_id, value) {
 		const section = uci.get('unravel', section_id);
 		if ((section.type ?? 'sqma') !== value) {
-			const fields = LAWS[value].fields.map((f) => f.name);
+			const fields = value === 'script' ? [ 'path' ] : SQMA_FIELDS.map((f) => f.name);
 			for (const key of Object.keys(section))
 				if (key[0] !== '.' && key !== 'instance' && key !== 'type' && !fields.includes(key))
 					uci.unset('unravel', section_id, key);
@@ -108,28 +107,26 @@ function addLawFields(s, scripts) {
 		return form.ListValue.prototype.write.call(this, section_id, value);
 	};
 
-	for (const law in LAWS) {
-		for (const f of LAWS[law].fields) {
-			if (f.flag) {
-				o = s.option(form.Flag, f.name, f.title);
-				o.default = f.default;
-			}
-			else {
-				o = s.option(form.Value, f.name, f.unit ? '%s (%s)'.format(f.title, f.unit) : f.title);
-				o.placeholder = f.placeholder ?? f.default;
-				if (f.datatype)
-					o.datatype = f.datatype;
-				if (f.validate)
-					o.validate = (section_id, value) => f.validate(value);
-				o.rmempty = !f.required;
-			}
-			o.description = f.description;
-			o.depends('type', law);
-			o.retain = true;
+	for (const f of SQMA_FIELDS) {
+		const title = f.unit ? '%s (%s)'.format(f.title, f.unit) : f.title;
+		const field = s.option(f.flag ? form.Flag : form.Value, f.name, title, f.description);
+		if (f.flag)
+			field.default = f.default;
+		else {
+			field.placeholder = f.default;
+			field.datatype = f.datatype;
 		}
+		field.depends('type', 'sqma');
+		field.retain = true;
 	}
 
-	const path = s.children.find((c) => c.option === 'path' && c.deps.some((d) => d.type === 'script'));
+	const path = s.option(form.Value, 'path', _('Script'),
+		_('Lua script implementing the law. Its options are read from the script itself.'));
+	path.depends('type', 'script');
+	path.retain = true;
+	path.rmempty = false;
+	path.validate = (section_id, v) => !v || script.scriptPath(v)
+		? true : _('Expecting an absolute path to a .lua file');
 	for (const p of scripts ?? [])
 		path.value(p);
 
@@ -143,6 +140,7 @@ function addLawFields(s, scripts) {
 // a section that names no instance, stops every instance from starting.
 const SECTION_TYPES = [ 'instance', 'law', 'reflectors', 'reflector', 'output', 'observability' ];
 const OLD_OPTIONS = {
+	__proto__: null,
 	reflector: [ 'host', 'protocols', 'country', 'irtt_port', 'irtt_hmac' ],
 	reflectors: [ 'countries' ]
 };
@@ -186,8 +184,8 @@ function legacyWarning() {
 function lawTitle(section) {
 	const law = section?.type ?? 'sqma';
 	if (law === 'script' && section.path)
-		return '%s (%s)'.format(LAWS.script.title, section.path.replace(/^.*\//, ''));
-	return LAWS[law]?.title ?? law;
+		return '%s (%s)'.format(LAW_TITLES.script, section.path.replace(/^.*\//, ''));
+	return LAW_TITLES[law] ?? law;
 }
 
 // LuCI counts the invalid inputs of fields hidden by their dependencies in
@@ -229,7 +227,9 @@ function formatKbits(kbits) {
 }
 
 return baseclass.extend({
-	LAWS,
+	DIRECTIONS,
+	PROTOCOLS,
+	LAW_TITLES,
 	ownedSections,
 	addOwnedSection,
 	removeOwnedSections,

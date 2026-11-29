@@ -38,9 +38,12 @@ const BOOLEANS = dict({
 	'0': '0', 'false': '0', 'no': '0', 'n': '0', 'off': '0', 'disabled': '0'
 });
 
-// A stored option of the law section, never an inherited property.
-function stored(section, name) {
-	return (section != null && Object.prototype.hasOwnProperty.call(section, name)) ? section[name] : undefined;
+function scriptValues(section_id) {
+	const values = dict();
+	for (const [name, value] of Object.entries(uci.get('unravel', section_id) ?? {}))
+		if (name[0] !== '.' && !RESERVED.includes(name))
+			values[name] = value;
+	return values;
 }
 
 const scriptPath = (v) => typeof v === 'string' && /^\/.+\.lua$/.test(v);
@@ -100,30 +103,24 @@ function fields(schema) {
 				walk(node.properties, uci + '_', at, titles.concat(title));
 				continue;
 			}
-			if (type === 'array') {
-				const items = node.items != null ? singleType(node.items) : null;
-				if (node.items != null && !SCALARS.includes(items)) {
-					unsupported.push({ label, uci, reason: items === 'object' ? _('it is a list of tables')
-						: items === 'array' ? _('it is a list of lists') : _('its elements have no single type') });
-					continue;
-				}
-				found.push({ uci, label, group: titles, title, node, list: true });
-				continue;
+			const items = singleType(node.items);
+			if (type === 'array' && node.items?.type != null && !SCALARS.includes(items)) {
+				unsupported.push({ label, reason: items === 'object' ? _('it is a list of tables')
+					: items === 'array' ? _('it is a list of lists') : _('its elements have no single type') });
 			}
-			if (!SCALARS.includes(type)) {
-				unsupported.push({ label, uci, reason: _('it has no single type') });
-				continue;
-			}
-			found.push({ uci, label, group: titles, title, node, list: false });
+			else if (type === 'array' || SCALARS.includes(type))
+				found.push({ uci, label, group: titles, title, node, list: type === 'array' });
+			else
+				unsupported.push({ label, reason: _('it has no single type') });
 		}
 	})(schema?.properties, '', [], []);
 
 	const usable = [];
 	for (const f of found) {
 		if (RESERVED.includes(f.uci))
-			unsupported.push({ label: f.label, uci: f.uci, reason: _('the law section uses its name') });
+			unsupported.push({ label: f.label, reason: _('the law section uses its name') });
 		else if (names[f.uci].length > 1)
-			unsupported.push({ label: f.label, uci: f.uci,
+			unsupported.push({ label: f.label,
 				reason: _('its UCI name %s also stands for %s').format(f.uci,
 					names[f.uci].filter((l) => l !== f.label).join(', ')) });
 		else
@@ -131,7 +128,7 @@ function fields(schema) {
 	}
 	// Top-level options first, then each table under its heading.
 	usable.sort((a, b) => (a.group.length > 0) - (b.group.length > 0));
-	return { fields: usable, unsupported };
+	return { fields: usable, unsupported, names };
 }
 
 function show(value) {
@@ -142,81 +139,124 @@ function show(value) {
 	return `${value}`;
 }
 
-// Why `text` is not a valid value for `node`, or true.
-function check(node, text) {
-	const type = singleType(node);
-	const value = (type === 'number' || type === 'integer') ? text.trim() : text;
-	if (type === 'number' && !NUMBER.test(value))
-		return _('Expecting a number');
-	if (type === 'integer' && !INTEGER.test(value))
-		return _('Expecting a whole number');
-	if (type === 'boolean' && BOOLEANS[value.trim().toLowerCase()] == null)
-		return _('Expecting on or off');
-	if (type === 'number' || type === 'integer') {
-		const n = +value;
+// Convert only the types the UCI converter converts. An untyped list item
+// stays a string even when one of its enum choices is a number or boolean.
+function typedValue(node, text) {
+	switch (singleType(node)) {
+	case 'boolean': {
+		const flag = BOOLEANS[text.trim().toLowerCase()];
+		if (flag == null)
+			throw new Error(_('Expecting on or off'));
+		return flag === '1';
+	}
+	case 'integer':
+		if (!INTEGER.test(text.trim()))
+			throw new Error(_('Expecting a whole number'));
+		// fall through
+	case 'number':
+		if (!NUMBER.test(text.trim()) || !Number.isFinite(+text))
+			throw new Error(_('Expecting a number'));
+		return +text;
+	default:
+		return text;
+	}
+}
+
+function check(node, value) {
+	if (typeof value === 'number') {
 		for (const [ keyword, holds, message ] of [
-			[ 'minimum', (b) => n >= b, _('Must be at least %s') ],
-			[ 'maximum', (b) => n <= b, _('Must be at most %s') ],
-			[ 'exclusiveMinimum', (b) => n > b, _('Must be above %s') ],
-			[ 'exclusiveMaximum', (b) => n < b, _('Must be below %s') ]
+			[ 'minimum', (b) => value >= b, _('Must be at least %s') ],
+			[ 'maximum', (b) => value <= b, _('Must be at most %s') ],
+			[ 'exclusiveMinimum', (b) => value > b, _('Must be above %s') ],
+			[ 'exclusiveMaximum', (b) => value < b, _('Must be below %s') ]
 		])
-			if (typeof node[keyword] === 'number' && !holds(node[keyword]))
-				return message.format(node[keyword]);
+			if (typeof node?.[keyword] === 'number' && !holds(node[keyword]))
+				throw new Error(message.format(node[keyword]));
 	}
-	// The UCI spellings of a boolean are compared as on or off.
-	const flag = BOOLEANS[value.trim().toLowerCase()];
-	if (Array.isArray(node.enum) && !node.enum.some((c) =>
-		typeof c === 'number' ? NUMBER.test(value) && +value === c
-		: typeof c === 'boolean' ? flag === (c ? '1' : '0')
-		: `${c}` === value))
-		return _('Must be one of %s').format(node.enum.map(show).join(', '));
-	return true;
+	if (node?.enum && !node.enum.some((choice) => sameValue(choice, value)))
+		throw new Error(_('Must be one of %s').format(node.enum.map((c) => JSON.stringify(c)).join(', ')));
+	return value;
 }
 
-function validator(node) {
-	return (value) => (value == null || value === '') ? true : check(node, `${value}`);
+function validationError(read, text) {
+	try {
+		read(text);
+		return true;
+	}
+	catch (e) {
+		return e.message;
+	}
 }
 
-// The free-form editor used when the script's options can't be read: one
-// `name = value` line per value, a repeated name makes a list.
-function freeformText(section) {
-	const lines = [];
-	for (const k of Object.keys(section).filter((k) => k[0] !== '.' && !RESERVED.includes(k)).sort())
-		for (const v of L.toArray(section[k]))
-			lines.push('%s = %s'.format(k, /[\r\n]|^"/.test(v) ? JSON.stringify(v) : v));
-	return lines.join('\n');
+const asList = (value) => value == null ? [] : Array.isArray(value) ? value : [ value ];
+const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const quoteEntry = (value) => /[\r\n]|^"/.test(value) || value === '' ? JSON.stringify(value) : value;
+
+function entry(text, line) {
+	if (!text.startsWith('"'))
+		return text;
+	try {
+		return JSON.parse(text);
+	}
+	catch (e) {
+		throw new Error(_('Invalid quoted value on line %d').format(line));
+	}
 }
 
-function parseFreeform(text) {
-	const opts = dict();
-	const lines = (text ?? '').split(/\n/);
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i].trimStart();
-		if (line === '' || line[0] === '#')
+function listValue(text) {
+	return text.split('\n').flatMap((line, i) => line === '' ? [] : [ entry(line, i + 1) ]);
+}
+
+function validateField(node, text) {
+	if (text === '')
+		return;
+	const convert = (item, raw) => check(item, typedValue(item, raw));
+	if (singleType(node) === 'array') {
+		const items = listValue(text);
+		if (items.length)
+			check(node, items.map((raw) => convert(node.items, raw)));
+	}
+	else
+		convert(node, text);
+}
+
+function freeformText(values) {
+	return Object.keys(values).sort().flatMap((name) =>
+		asList(values[name]).map((v) => name + ' = ' + quoteEntry(v))).join('\n');
+}
+
+function parseFreeform(text, original) {
+	const values = dict();
+	for (const [i, line] of text.split('\n').entries()) {
+		if (!line.trim() || line.trimStart().startsWith('#'))
 			continue;
-		const m = line.match(/^([A-Za-z0-9_]+)[ \t]*=[ \t]?(.*)$/s);
+		const m = line.trimStart().match(/^([A-Za-z0-9_]+)[ \t]*=[ \t]?(.*)$/s);
 		if (!m)
-			return _('Line %d: expecting name = value, with letters, digits or underscores in the name').format(i + 1);
-		if (RESERVED.includes(m[1]))
-			return _('Line %d: "%s" is managed by the form').format(i + 1, m[1]);
-		let entry = m[2];
-		if (entry.startsWith('"')) {
-			try {
-				entry = JSON.parse(entry);
-			}
-			catch (e) {
-				return _('Invalid quoted value on line %d').format(i + 1);
-			}
+			throw new Error(_('Line %d: expecting name = value, with letters, digits or underscores in the name').format(i + 1));
+		const name = m[1];
+		if (RESERVED.includes(name))
+			throw new Error(_('Line %d: "%s" is managed by the form').format(i + 1, name));
+		const value = entry(m[2], i + 1);
+		if (value === '' && !Array.isArray(original[name]))
+			throw new Error(_('Line %d: UCI cannot store an empty option').format(i + 1));
+		if (name in values) {
+			if (!Array.isArray(values[name]))
+				values[name] = [ values[name] ];
+			values[name].push(value);
 		}
-		if (entry === '')
-			return _('Line %d: UCI cannot store an empty value').format(i + 1);
-		(opts[m[1]] = opts[m[1]] ?? []).push(entry);
+		else
+			values[name] = Array.isArray(original[name]) ? [ value ] : value;
 	}
-	return opts;
+	return values;
 }
 
-function sameValue(a, b) {
-	return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+function row(title, id, input, description) {
+	return E('div', { 'class': 'cbi-value' }, [
+		E('label', { 'class': 'cbi-value-title', 'for': id ? 'widget.' + id : null }, [ title ]),
+		E('div', { 'class': 'cbi-value-field' }, [
+			input, E('div', { 'class': 'cbi-value-description' }, description)
+		])
+	]);
 }
 
 // Every option of the law section that is the script's own, as one field.
@@ -250,7 +290,19 @@ const ScriptOptions = form.Value.extend({
 		if (!refresh && state.path === path && state.kind != null)
 			return Promise.resolve();
 
-		const typed = (refresh && state.path === path) ? this.typedValues(section_id) : null;
+		const keepDraft = refresh && state.path === path && (state.kind === 'fields' || state.kind === 'freeform');
+		if (!keepDraft)
+			state.baseline = uci.get('unravel', section_id, 'type') === 'script' ? scriptValues(section_id) : dict();
+		let values = state.baseline;
+		if (keepDraft) {
+			try {
+				values = this.values(state);
+			}
+			catch (e) {
+				ui.addNotification(null, E('p', {}, [ e.message ]));
+				return Promise.resolve();
+			}
+		}
 		const token = state.token = {};
 		state.path = path;
 
@@ -266,38 +318,28 @@ const ScriptOptions = form.Value.extend({
 			if (state.token !== token)
 				return;
 			if (result.error)
-				this.renderFreeform(section_id, path, result.error, typed);
+				this.renderFreeform(section_id, path, result.error, values);
 			else
-				this.renderFields(section_id, path, result.schema, typed);
+				this.renderFields(section_id, path, result.schema, values);
 		});
 	},
 
-	header(section_id, path, extra) {
-		return E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, [ _('Script options') ]),
-			E('div', { 'class': 'cbi-value-field' }, [
-				// Themes right-align a field whose direct child is a button.
-				E('div', {}, E('button', {
-					'class': 'cbi-button cbi-button-neutral',
-					'click': ui.createHandlerFn(this, () => this.reload(section_id,
-						this.section.formvalue(section_id, 'path') ?? path, true))
-				}, [ _('Reload options') ])),
-				E('div', { 'class': 'cbi-value-description' }, [
-					_('Read from the script. Reload after editing it. Options left empty use the script\'s default.')
-				].concat(extra ?? []))
-			])
+	header(section_id, path) {
+		const button = E('button', {
+			'class': 'cbi-button cbi-button-neutral',
+			'click': ui.createHandlerFn(this, () => this.reload(section_id,
+				this.section.formvalue(section_id, 'path') ?? path, true))
+		}, [ _('Reload options') ]);
+		// Themes right-align a field whose direct child is a button.
+		return row(_('Script options'), null, E('div', {}, button), [
+			_("Read from the script. Reload after editing it. Options left empty use the script's default.")
 		]);
 	},
 
-	renderFields(section_id, path, schema, typed) {
+	renderFields(section_id, path, schema, values) {
 		const state = this.state[section_id];
-		const { fields: found, unsupported } = fields(schema);
-		const section = uci.get('unravel', section_id) ?? {};
-		const values = typed?.values ?? dict();
-		const declared = new Set(found.map((f) => f.uci));
-		const fixed = new Set(unsupported.map((u) => u.uci).filter((n) => n != null));
-		const leftover = Object.keys(section)
-			.filter((k) => k[0] !== '.' && !RESERVED.includes(k) && !declared.has(k)).sort();
+		const { fields: found, unsupported, names } = fields(schema);
+		const leftover = Object.keys(values).filter((k) => !(k in names)).sort();
 
 		const nodes = [ this.header(section_id, path) ];
 		if (!found.length && !unsupported.length)
@@ -309,22 +351,21 @@ const ScriptOptions = form.Value.extend({
 			if (heading !== '' && heading !== group)
 				nodes.push(E('h4', {}, [ heading ]));
 			group = heading;
-			f.widget = this.widget(section_id, f, f.uci in values ? values[f.uci] : stored(section, f.uci));
+			const id = this.cbid(section_id) + '.' + f.uci;
+			f.widget = this.widget(id, f, values[f.uci]);
+			const input = f.widget.render();
+			f.initial = f.widget.getValue();
 			const unit = f.node.unit ? ' (%s)'.format(f.node.unit) : '';
 			const description = f.node.description ? [ f.node.description, E('br') ] : [];
+			if (f.list)
+				description.push(_('One entry per line. Use JSON quotes for an entry containing a line break.'), E('br'));
 			description.push(_('UCI option'), ' ', E('code', {}, [ f.uci ]));
-			nodes.push(E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'widget.' + this.fieldId(section_id, f) }, [ f.title + unit ]),
-				E('div', { 'class': 'cbi-value-field' }, [
-					f.widget.render(),
-					E('div', { 'class': 'cbi-value-description' }, description)
-				])
-			]));
+			nodes.push(row(f.title + unit, id, input, description));
 		}
 
 		if (unsupported.length)
 			nodes.push(E('div', { 'class': 'cbi-section-descr' }, [
-				_('Only a JSON or TOML configuration can set these, so they keep their defaults here:'),
+				_('The form cannot edit these options. Any stored values are preserved:'),
 				E('ul', {}, unsupported.map((u) => E('li', {}, [ E('code', {}, [ u.label ]), ': ', u.reason ])))
 			]));
 
@@ -332,41 +373,23 @@ const ScriptOptions = form.Value.extend({
 			nodes.push(E('div', { 'class': 'alert-message warning' }, [
 				_('Removed on save, because unravel won\'t start an instance with options its script can\'t take:'),
 				' ',
-				E('span', {}, leftover.map((k, i) => E('span', {}, [ i ? ', ' : '', E('code', {}, [ k ]),
-					fixed.has(k) ? ' ' + _('(JSON or TOML only)') : '' ])))
+				E('code', {}, [ leftover.join(', ') ])
 			]));
 
-		Object.assign(state, { kind: 'fields', fields: found, leftover });
+		Object.assign(state, { kind: 'fields', fields: found, original: values, leftover });
 		dom.content(state.container, nodes);
 	},
 
-	renderFreeform(section_id, path, error, typed) {
+	renderFreeform(section_id, path, error, values) {
 		const state = this.state[section_id];
-		const section = uci.get('unravel', section_id) ?? {};
-		// What was typed, in the text editor or over the stored options.
-		let text = typed?.text;
-		if (text == null) {
-			const shown = dict(section);
-			for (const k in typed?.values ?? {}) {
-				const v = typed.values[k];
-				if (v === '' || (Array.isArray(v) && !v.length))
-					delete shown[k];
-				else
-					shown[k] = v;
-			}
-			text = freeformText(shown);
-		}
-		const textarea = new ui.Textarea(text, {
-			id: this.cbid(section_id) + '.freeform',
+		const id = this.cbid(section_id) + '.freeform';
+		const textarea = new ui.Textarea(freeformText(values), {
+			id,
 			rows: 6,
 			monospace: true,
 			optional: true,
-			validate: (value) => {
-				const parsed = parseFreeform(value);
-				return typeof parsed === 'string' ? parsed : true;
-			}
+			validate: (value) => validationError((s) => parseFreeform(s, values), value)
 		});
-		const initial = freeformText(section);
 
 		dom.content(state.container, [
 			this.header(section_id, path),
@@ -374,39 +397,26 @@ const ScriptOptions = form.Value.extend({
 				_('Cannot read the options of %s:').format(path),
 				E('pre', { 'style': 'white-space:pre-wrap; margin:.5em 0 0' }, [ error ])
 			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'widget.' + this.cbid(section_id) + '.freeform' }, [ _('Options as text') ]),
-				E('div', { 'class': 'cbi-value-field' }, [
-					textarea.render(),
-					E('div', { 'class': 'cbi-value-description' }, [
-						_('One option per line as name = value. Repeat a name to make a list. Use JSON quotes for a value that contains a line break. Tables are written as table_field.')
-					])
-				])
+			row(_('Options as text'), id, textarea.render(), [
+				_('One option per line as name = value. Repeat a name to make a list. Use JSON quotes for a value that contains a line break. Tables are written as table_field.')
 			])
 		]);
-		Object.assign(state, { kind: 'freeform', textarea, initial, fields: null });
+		Object.assign(state, { kind: 'freeform', textarea, original: values, fields: null, leftover: [] });
 	},
 
-	fieldId(section_id, f) {
-		return '%s.%s'.format(this.cbid(section_id), f.uci);
-	},
-
-	widget(section_id, f, stored) {
+	widget(id, f, stored) {
 		const node = f.node;
-		const id = this.fieldId(section_id, f);
 		const type = singleType(node);
 		const hasDefault = node.default !== undefined;
+		const options = {
+			id,
+			optional: true,
+			placeholder: hasDefault ? show(node.default) : null,
+			validate: (text) => validationError((s) => validateField(node, s), text)
+		};
 
 		if (f.list)
-			return new ui.DynamicList(L.toArray(stored), null, {
-				id,
-				optional: true,
-				// DynamicList drops repeated values otherwise, and saving
-				// would rewrite a list such as [1, 1, 2].
-				allowduplicates: node.uniqueItems !== true,
-				placeholder: hasDefault && node.default.length ? _('Default: %s').format(show(node.default)) : null,
-				validate: node.items ? validator(node.items) : null
-			});
+			return new ui.Textarea(asList(stored).map(quoteEntry).join('\n'), { ...options, rows: 3 });
 
 		const value = Array.isArray(stored) ? stored[0] : stored;
 		if (type === 'boolean' || Array.isArray(node.enum)) {
@@ -436,45 +446,35 @@ const ScriptOptions = form.Value.extend({
 			const select = new ui.Select(selected ?? '', { '': choices[''] }, {
 				id,
 				sort: Object.keys(choices),
-				validate: validator(node)
+				validate: options.validate
 			});
 			select.choices = choices;
 			return select;
 		}
 
-		const options = {
-			id,
-			optional: true,
-			placeholder: hasDefault ? show(node.default) : null,
-			validate: validator(node)
-		};
 		// A text input drops line breaks, which the next save would write.
 		if (typeof value === 'string' && /[\r\n]/.test(value))
 			return new ui.Textarea(value, Object.assign(options, { rows: value.split(/\r\n?|\n/).length }));
 		return new ui.Textfield(value ?? '', options);
 	},
 
-	// The inputs as UCI values: a string or list, '' or [] for unset.
-	fieldValue(f) {
-		const v = f.widget.getValue();
-		return f.list ? L.toArray(v).filter((x) => x !== '') : (v ?? '');
-	},
-
-	// What is typed but not saved, as UCI values by option name, and the
-	// text editor's content if it is showing.
-	typedValues(section_id) {
-		const state = this.state[section_id];
-		if (state?.kind === 'freeform') {
-			const text = state.textarea.getValue();
-			const opts = parseFreeform(text);
-			return { text, values: typeof opts === 'string' ? dict() : opts };
+	// A widget can normalize a boolean spelling or a line ending on display.
+	// Carry the original UCI value through reload and save until it is edited.
+	values(state) {
+		if (state.kind === 'freeform')
+			return parseFreeform(state.textarea.getValue(), state.original);
+		const values = dict(state.original);
+		for (const f of state.fields) {
+			const text = f.widget.getValue();
+			if (text === f.initial)
+				continue;
+			const value = f.list ? listValue(text) : text;
+			if (value.length)
+				values[f.uci] = value;
+			else
+				delete values[f.uci];
 		}
-		if (state?.kind !== 'fields')
-			return null;
-		const values = dict();
-		for (const f of state.fields)
-			values[f.uci] = this.fieldValue(f);
-		return { text: null, values };
+		return values;
 	},
 
 	isValid(section_id) {
@@ -485,18 +485,14 @@ const ScriptOptions = form.Value.extend({
 		const state = this.state[section_id];
 		if (state?.kind === 'loading')
 			return _('The script\'s options are still being read');
-		if (state?.kind === 'freeform' && !state.textarea.isValid())
-			return state.textarea.getValidationError();
-		for (const f of (state?.kind === 'fields' ? state.fields : [])) {
-			f.widget.triggerValidation();
-			if (!f.widget.isValid())
-				return '%s: %s'.format(f.label, f.widget.getValidationError());
-			if (f.list && f.node.items)
-				for (const item of this.fieldValue(f)) {
-					const problem = check(f.node.items, item);
-					if (problem !== true)
-						return '%s: %s'.format(f.label, problem);
-				}
+		if (state?.kind === 'freeform') {
+			const valid = state.textarea.options.validate(state.textarea.getValue());
+			return valid === true ? '' : valid;
+		}
+		for (const f of state?.fields ?? []) {
+			const valid = f.widget.options.validate(f.widget.getValue());
+			if (valid !== true)
+				return '%s: %s'.format(f.label, valid);
 		}
 		return '';
 	},
@@ -513,55 +509,28 @@ const ScriptOptions = form.Value.extend({
 
 	write(section_id) {
 		const state = this.state[section_id];
-		if (state?.kind === 'freeform') {
-			const text = state.textarea.getValue();
-			if (text === state.initial)
-				return;
-			const opts = parseFreeform(text);
-			const section = uci.get('unravel', section_id) ?? {};
-			for (const k of Object.keys(section))
-				if (k[0] !== '.' && !RESERVED.includes(k) && !(k in opts))
-					uci.unset('unravel', section_id, k);
-			for (const k in opts) {
-				const wasList = Array.isArray(section[k]);
-				uci.set('unravel', section_id, k, wasList || opts[k].length > 1 ? opts[k] : opts[k][0]);
-			}
+		if (state?.kind !== 'fields' && state?.kind !== 'freeform')
 			return;
+		const values = this.values(state);
+		for (const name of state.leftover ?? [])
+			delete values[name];
+		const current = scriptValues(section_id);
+		for (const name of new Set([...Object.keys(state.baseline), ...Object.keys(values)])) {
+			if (sameValue(values[name], state.baseline[name]) || sameValue(values[name], current[name]))
+				continue;
+			if (name in values)
+				uci.set('unravel', section_id, name, values[name]);
+			else
+				uci.unset('unravel', section_id, name);
 		}
-		if (state?.kind !== 'fields')
-			return;
-
-		const section = uci.get('unravel', section_id);
-		for (const f of state.fields) {
-			const value = this.fieldValue(f);
-			const current = stored(section, f.uci);
-			if (value === '' || (Array.isArray(value) && !value.length)) {
-				if (current != null)
-					uci.unset('unravel', section_id, f.uci);
-			}
-			// A textarea reads line breaks back as \n.
-			else if (f.list ? !sameValue(L.toArray(current), value)
-			         : !sameValue(current, value) && !(typeof current === 'string' && current.replace(/\r\n?/g, '\n') === value)) {
-				// Booleans keep the spelling they were stored with.
-				if (singleType(f.node) === 'boolean' && current != null && !Array.isArray(current)
-				    && BOOLEANS[`${current}`.trim().toLowerCase()] === value)
-					continue;
-				uci.set('unravel', section_id, f.uci, value);
-			}
-		}
-		for (const k of state.leftover)
-			uci.unset('unravel', section_id, k);
+		state.baseline = values;
 	},
 
 	remove() {}
 });
 
 return baseclass.extend({
-	RESERVED,
 	ScriptOptions,
 	scriptPath,
-	listScripts,
-	loadSchema,
-	fields,
-	check
+	listScripts
 });

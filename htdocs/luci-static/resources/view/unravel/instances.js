@@ -16,22 +16,18 @@ const callNetworkDevices = rpc.declare({
 	expect: { '': {} }
 });
 
-const DIRECTIONS = [
-	{ dir: 'download', title: _('Download') },
-	{ dir: 'upload', title: _('Upload') }
-];
-
 function generalFields(s, devices) {
+	const deviceNames = Object.keys(devices).filter((n) => n !== 'lo').sort();
 	let o = s.taboption('general', form.Flag, 'enabled', _('Enabled'));
 	o.default = '1';
 
-	for (const { dir, title } of DIRECTIONS) {
+	for (const { dir, title } of common.DIRECTIONS) {
 		o = s.taboption('general', form.Value, dir + '_interface', _('%s interface').format(title),
 			dir === 'download'
 				? _('Device with the CAKE qdisc shaping downloads, usually the IFB (e.g. <code>ifb4wan</code>). <code>none</code> leaves this direction alone.')
 				: _('Device with the CAKE qdisc shaping uploads, usually the WAN device. <code>none</code> leaves this direction alone.'));
 		o.value('none', _('none (not controlled)'));
-		for (const name of Object.keys(devices).filter((n) => n !== 'lo').sort())
+		for (const name of deviceNames)
 			o.value(name);
 		o.rmempty = false;
 		if (dir === 'upload') {
@@ -77,7 +73,7 @@ function generalFields(s, devices) {
 	o = s.taboption('general', form.Value, 'measurement_bind_device', _('Bind probes to device'),
 		_('Send this instance\'s probes out of this device only (SO_BINDTODEVICE). Useful with several WANs. Empty uses the routing table.'));
 	o.value('', _('Not set'));
-	for (const name of Object.keys(devices).filter((n) => n !== 'lo').sort())
+	for (const name of deviceNames)
 		o.value(name);
 
 	o = s.taboption('general', form.Value, 'measurement_mark', _('Probe firewall mark'),
@@ -128,23 +124,31 @@ function value(s, name, title, placeholder, datatype, description) {
 	return o;
 }
 
-const PROTOCOLS = [
-	[ 'irtt', _('IRTT') ],
-	[ 'icmp-timestamps', _('ICMP timestamps') ],
-	[ 'icmp-echo', _('ICMP echo') ]
-];
-
 // As unravel parses it: an IPv4 address for ICMP, a socket address for IRTT.
-function validEndpoint(protocol, v) {
+function validIPv4(address) {
+	return validation.parseIPv4(address)?.join('.') === address;
+}
+
+function validEndpoint(protocol, value) {
 	if (protocol !== 'irtt')
-		return validation.parseIPv4(v) ? true : _('Expecting an IPv4 address');
-	const m = v.match(/^(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+)):(\d{1,5})$/);
-	const port = m ? +m[3] : 0;
-	if (m == null || (m[2] != null && !validation.parseIPv4(m[2])) || (m[1] != null && !validation.parseIPv6(m[1])))
-		return _('Expecting an address and port, e.g. 192.0.2.10:2112 or [2001:db8::1]:2112');
-	if (port < 1 || port > 65535)
-		return _('Expecting a port from 1 to 65535');
-	return true;
+		return validIPv4(value) ? true : _('Expecting an IPv4 address');
+
+	const match = /^(?:\[([0-9a-f:.]+)(?:%(\d+))?\]|([0-9.]+)):(\d+)$/i.exec(value);
+	const invalid = _('Expecting an address and port, e.g. 192.0.2.10:2112 or [2001:db8::1]:2112');
+	if (!match)
+		return invalid;
+	const [ , ipv6, scope, ipv4, port ] = match;
+	if (ipv6) {
+		// URL parses IPv6 literals, including embedded IPv4. SocketAddr accepts
+		// a numeric scope ID as a separate unsigned 32-bit value.
+		try { new URL('http://[' + ipv6 + ']'); }
+		catch { return invalid; }
+		if (scope != null && +scope > 0xffffffff)
+			return invalid;
+	}
+	else if (!validIPv4(ipv4))
+		return invalid;
+	return +port >= 1 && +port <= 65535 ? true : _('Expecting a port from 1 to 65535');
 }
 
 function reflectorSection(instance, type, title, description) {
@@ -167,7 +171,7 @@ function reflectorSection(instance, type, title, description) {
 
 	let o = s.option(form.ListValue, 'protocol', _('Protocol'),
 		_('How the reflector is probed. Add a row for each protocol a host answers.'));
-	for (const [ v, t ] of PROTOCOLS)
+	for (const [ v, t ] of Object.entries(common.PROTOCOLS))
 		o.value(v, t);
 	o.rmempty = false;
 
@@ -177,7 +181,7 @@ function reflectorSection(instance, type, title, description) {
 	o.validate = function(section_id, v) {
 		if (v == null || v === '')
 			return true;
-		return validEndpoint(this.section.formvalue(section_id, 'protocol'), v.trim());
+		return validEndpoint(this.section.formvalue(section_id, 'protocol'), v);
 	};
 
 	o = s.option(form.Value, 'authentication', _('IRTT HMAC key'),
@@ -215,13 +219,15 @@ function renderInstance(name, devices, scripts) {
 	o.datatype = 'string';
 	// An earlier format stored `none` for "no files".
 	o.cfgvalue = function(section_id) {
-		const v = uci.get('unravel', section_id, 'files');
-		return (v === 'none') ? [] : L.toArray(v);
+		const files = uci.get('unravel', section_id, 'files');
+		if (Array.isArray(files))
+			return files;
+		return files && files.trim() && files.trim() !== 'none' ? [ files ] : [];
 	};
 	o.validate = (section_id, v) =>
 		(v == null || v === '' || v[0] === '/') ? true : _('Expecting an absolute path');
 
-	o = value(s, 'num_reflectors', _('Active reflectors'), '5', 'range(1,255)',
+	value(s, 'num_reflectors', _('Active reflectors'), '5', 'range(1,255)',
 		_('Reflectors whose measurements feed the law.'));
 
 	o = value(s, 'num_candidates', _('Candidates'), '3', 'uinteger',
@@ -241,7 +247,7 @@ function renderInstance(name, devices, scripts) {
 		o.value(l);
 	o.default = 'info';
 
-	o = flag(s, 'use_syslog', _('Log to syslog'), '1',
+	flag(s, 'use_syslog', _('Log to syslog'), '1',
 		_('Send output to the system log. Read by the init script.'));
 
 	o = value(s, 'folder', _('Output folder'), '/tmp/unravel', 'string',
@@ -255,40 +261,40 @@ function renderInstance(name, devices, scripts) {
 	s = ownedSection(instance, 'observability', form.TypedSection, 'observability', null,
 		_('Send metrics to a collector accepting InfluxDB line protocol.'));
 
-	o = flag(s, 'enabled', _('Enabled'), '0');
+	flag(s, 'enabled', _('Enabled'), '0');
 
 	o = s.option(form.ListValue, 'protocol', _('Protocol'));
 	o.value('udp', 'UDP');
 	o.value('tcp', 'TCP');
 	o.default = 'udp';
-	o.depends('enabled', '1');
 
 	o = value(s, 'host', _('Host'), '192.168.1.100', 'host');
-	o.depends('enabled', '1');
 	o.rmempty = false;
 
 	o = value(s, 'port', _('Port'), '8089', 'port');
-	o.depends('enabled', '1');
 	o.validate = (section_id, v) => (v === '0') ? _('Must be greater than 0') : true;
 
-	o = value(s, 'batch_size', _('Batch size'), '25', 'and(uinteger,min(1))');
-	o.depends('enabled', '1');
+	value(s, 'batch_size', _('Batch size'), '25', 'and(uinteger,min(1))');
 
-	o = value(s, 'batch_timeout_ms', _('Batch timeout (ms)'), '100', 'and(uinteger,min(1))');
-	o.depends('enabled', '1');
+	value(s, 'batch_timeout_ms', _('Batch timeout (ms)'), '100', 'and(uinteger,min(1))');
 
-	o = value(s, 'host_tag', _('Host tag'), _('router hostname'), 'string',
+	value(s, 'host_tag', _('Host tag'), _('router hostname'), 'string',
 		_('Value of the <code>host</code> tag on every metric.'));
-	o.depends('enabled', '1');
 
 	for (const [ name, title, def ] of [
 		[ 'export_rate_metrics', _('Export shaper rates'), '1' ],
 		[ 'export_events', _('Export events'), '1' ],
 		[ 'export_ping_metrics', _('Export per-probe measurements'), '0' ],
 		[ 'export_law_metrics', _('Export law metrics'), '0' ]
-	]) {
-		o = flag(s, name, title, def);
-		o.depends('enabled', '1');
+	])
+		flag(s, name, title, def);
+
+	// Disabling export hides its settings until it is enabled again.
+	for (const field of s.children) {
+		if (field.option !== 'enabled') {
+			field.depends('enabled', '1');
+			field.retain = true;
+		}
 	}
 
 	reflectorSection(instance, 'reflector', _('Reflectors'),
@@ -353,7 +359,7 @@ return view.extend({
 		o.editable = true;
 		o.modalonly = false;
 
-		for (const { dir, title } of DIRECTIONS) {
+		for (const { dir, title } of common.DIRECTIONS) {
 			o = s.option(form.DummyValue, '_' + dir, title);
 			o.modalonly = false;
 			o.textvalue = (section_id) => {
