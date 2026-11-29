@@ -401,6 +401,9 @@ const ScriptOptions = form.Value.extend({
 			return new ui.DynamicList(L.toArray(stored), null, {
 				id,
 				optional: true,
+				// DynamicList drops repeated values otherwise, and saving
+				// would rewrite a list such as [1, 1, 2].
+				allowduplicates: node.uniqueItems !== true,
 				placeholder: hasDefault && node.default.length ? _('Default: %s').format(show(node.default)) : null,
 				validate: node.items ? validator(node.items) : null
 			});
