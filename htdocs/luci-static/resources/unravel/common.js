@@ -27,9 +27,9 @@ function ownedSections(type, instance) {
 	return uci.sections('unravel', type).filter((s) => s.instance === instance);
 }
 
-function addOwnedSection(type, instance) {
-	const section_id = uci.add('unravel', type);
-	uci.set('unravel', section_id, 'instance', instance);
+function addOwnedSection(type, instance, data) {
+	const section_id = data.add('unravel', type);
+	data.set('unravel', section_id, 'instance', instance);
 	return section_id;
 }
 
@@ -97,12 +97,13 @@ function addLawFields(s, scripts) {
 	o.rmempty = false;
 	// Keep only the new law's static options when switching laws.
 	o.write = function(section_id, value) {
-		const section = uci.get('unravel', section_id);
+		const data = this.map.data;
+		const section = data.get('unravel', section_id);
 		if ((section.type ?? 'sqma') !== value) {
 			const fields = value === 'script' ? [ 'path' ] : SQMA_FIELDS.map((f) => f.name);
 			for (const key of Object.keys(section))
 				if (key[0] !== '.' && key !== 'instance' && key !== 'type' && !fields.includes(key))
-					uci.unset('unravel', section_id, key);
+					data.unset('unravel', section_id, key);
 		}
 		return form.ListValue.prototype.write.call(this, section_id, value);
 	};

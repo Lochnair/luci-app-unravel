@@ -87,17 +87,13 @@ function generalFields(s, devices) {
 	o.default = '0';
 }
 
-// Open the existing instance's detail form on this page. The add dialog
-// collects the general settings before the new instance is saved.
-const instancesUrl = () => L.url('admin/network/unravel/instances');
-
 function ownedSection(parent, tab, sectionClass, type, title, description) {
 	const o = parent.taboption(tab, form.SectionValue, '_' + type, sectionClass, type, title, description);
 	const s = o.subsection;
 	s.anonymous = true;
 	s.addremove = sectionClass === form.GridSection;
 	const owner = parent.section;
-	s.filter = (section_id) => uci.get('unravel', section_id, 'instance') === owner;
+	s.filter = (section_id) => s.map.data.get('unravel', section_id, 'instance') === owner;
 
 	return s;
 }
@@ -121,14 +117,15 @@ function useSettingsDefaults(section, type, owner) {
 			continue;
 		const write = option.write;
 		option.write = function(id, value) {
+			const data = section.map.data;
 			let target = section.resolveSection(id);
-			if (value === this.default && (target == null || uci.get('unravel', target, this.option) == null))
+			if (value === this.default && (target == null || data.get('unravel', target, this.option) == null))
 				return;
 			if (target == null)
-				target = common.addOwnedSection(type, owner);
+				target = common.addOwnedSection(type, owner, data);
 			// The converter requires a selector even when only a SQMA field changed.
-			if (type === 'law' && this.option !== 'type' && uci.get('unravel', target, 'type') == null)
-				uci.set('unravel', target, 'type', 'sqma');
+			if (type === 'law' && this.option !== 'type' && data.get('unravel', target, 'type') == null)
+				data.set('unravel', target, 'type', 'sqma');
 			return write.call(this, target, value);
 		};
 		const remove = option.remove;
@@ -185,17 +182,15 @@ function reflectorSection(instance, type, title, description) {
 	const s = ownedSection(instance, 'reflectors', form.GridSection, type, title, description);
 	s.sortable = true;
 	s.nodescriptions = true;
-	// Saving the row reloads the detail form. Stage its inputs before
-	// opening the row dialog so those edits survive the reload.
-	s.renderMoreOptionsModal = function(section_id, ev) {
-		return this.map.save(null, true).then(() =>
-			form.GridSection.prototype.renderMoreOptionsModal.call(this, section_id, ev));
+	// Nested dialogs save to the same draft as the instance dialog.
+	s.addModalOptions = (section) => {
+		section.map.data = s.map.data;
 	};
 	s.handleAdd = function() {
 		return this.map.save(null, true).then(() => {
-			const section_id = common.addOwnedSection(type, instance.section);
+			const section_id = common.addOwnedSection(type, instance.section, this.map.data);
 			this.map.addedSection = section_id;
-			return form.GridSection.prototype.renderMoreOptionsModal.call(this, section_id);
+			return this.renderMoreOptionsModal(section_id);
 		});
 	};
 
@@ -223,9 +218,10 @@ function reflectorSection(instance, type, title, description) {
 	return s;
 }
 
-function renderInstance(name, devices, scripts) {
-	const m = common.ignoreHiddenErrors(new form.Map('unravel', _('unRAVEL instance: %s').format(name)));
-	const instance = m.section(form.NamedSection, name, 'instance');
+function instanceFields(instance, devices, scripts) {
+	const name = instance.section;
+	common.ignoreHiddenErrors(instance.map);
+
 	let s, o;
 
 	instance.tab('general', _('General'));
@@ -250,7 +246,7 @@ function renderInstance(name, devices, scripts) {
 	o.datatype = 'string';
 	// An earlier format stored `none` for "no files".
 	o.cfgvalue = function(section_id) {
-		const files = uci.get('unravel', section_id, 'files');
+		const files = this.map.data.get('unravel', section_id, 'files');
 		if (Array.isArray(files))
 			return files;
 		return files && files.trim() && files.trim() !== 'none' ? [ files ] : [];
@@ -338,10 +334,93 @@ function renderInstance(name, devices, scripts) {
 	reflectorSection(instance, 'reflector', _('Reflectors'),
 		_('This instance\'s reflectors, joined by the entries of its pool files. unravel picks the active ones and their replacements from these.'));
 
-	return m.render().then((node) => E([], [
-		common.legacyWarning(),
-		node
-	]));
+}
+
+// LuCI saves the parent form when opening a nested editor. Keep those
+// changes in memory until the instance dialog itself is saved.
+function instanceDraft(owner) {
+	const original = uci.sections('unravel').filter((section) =>
+		section['.name'] === owner || section.instance === owner).map((section) => ({ ...section }));
+	const rows = new Map(original.map((section) => [ section['.name'], { __proto__: null, ...section } ]));
+	let next = 0;
+	const draft = {
+		load: () => Promise.resolve(),
+		save: () => Promise.resolve(),
+		resolveSID: (config, id) => id,
+		sections: (config, type) => Array.from(rows.values())
+			.filter((section) => type == null || section['.type'] === type)
+			.sort((a, b) => a['.index'] - b['.index']),
+		get(config, id, name) {
+			const section = rows.get(id);
+			return name == null ? section : section?.[name];
+		},
+		set(config, id, name, value) {
+			const section = rows.get(id);
+			if (value == null)
+				delete section[name];
+			else
+				section[name] = value;
+		},
+		unset(config, id, name) {
+			this.set(config, id, name, null);
+		},
+		add(config, type) {
+			const id = 'draft-' + next++;
+			const last = this.sections(config).at(-1);
+			rows.set(id, {
+				__proto__: null,
+				'.name': id, '.type': type, '.anonymous': true, '.index': (last?.['.index'] ?? 0) + 1
+			});
+			return id;
+		},
+		remove: (config, id) => rows.delete(id)
+	};
+	let reordered = false;
+	draft.move = function(config, source, reference, after) {
+		if (source === reference)
+			return false;
+		const sections = this.sections(config);
+		const item = sections.find((section) => section['.name'] === source);
+		const remaining = sections.filter((section) => section !== item);
+		const index = remaining.findIndex((section) => section['.name'] === reference);
+		if (!item || (reference != null && index < 0))
+			return false;
+		remaining.splice(reference == null ? remaining.length : index + Number(!!after), 0, item);
+		remaining.forEach((section, i) => { section['.index'] = i; });
+		reordered = true;
+		return true;
+	};
+
+	// LuCI may retry Save after an RPC failure. Reuse the allocated UCI IDs.
+	const added = new Map();
+	async function save() {
+		const before = new Map(original.map((section) => [ section['.name'], section ]));
+		for (const [ id ] of before)
+			if (!draft.get('unravel', id))
+				uci.remove('unravel', id);
+
+		const reflectors = [];
+		for (const section of draft.sections('unravel')) {
+			const id = section['.name'];
+			const previous = before.get(id) ?? {};
+			const target = before.has(id) ? id : (added.get(id) ?? uci.add('unravel', section['.type']));
+			if (!before.has(id))
+				added.set(id, target);
+			for (const name of new Set([...Object.keys(previous), ...Object.keys(section)])) {
+				if (name[0] !== '.' && JSON.stringify(previous[name]) !== JSON.stringify(section[name]))
+					uci.set('unravel', target, name, section[name]);
+			}
+			if (section['.type'] === 'reflector')
+				reflectors.push(target);
+		}
+		if (reordered)
+			for (let i = 1; i < reflectors.length; i++)
+				uci.move('unravel', reflectors[i], reflectors[i - 1], true);
+
+		return uci.save();
+	}
+
+	return { draft, save };
 }
 
 return view.extend({
@@ -354,11 +433,6 @@ return view.extend({
 	},
 
 	render([ devices, scripts ]) {
-		const name = new URLSearchParams(window.location.search).get('instance');
-		const selected = name != null ? uci.get('unravel', name) : null;
-		if (selected?.['.type'] === 'instance' && !selected['.anonymous'])
-			return renderInstance(name, devices, scripts);
-
 		const m = common.ignoreHiddenErrors(new form.Map('unravel', _('unRAVEL instances'),
 			_('Each instance controls the CAKE shapers of one WAN and runs as its own process.')));
 		const s = m.section(form.GridSection, 'instance', _('Instances'));
@@ -381,19 +455,32 @@ return view.extend({
 				uci.remove('unravel', section_id);
 			}, true);
 		};
-		s.renderMoreOptionsModal = function(section_id, ev) {
-			if (this.map.addedSection === section_id)
-				return form.GridSection.prototype.renderMoreOptionsModal.call(this, section_id, ev);
-			window.location.assign(instancesUrl() + '?instance=' + encodeURIComponent(section_id));
-		};
+		s.modaltitle = (section_id) => _('unRAVEL instance: %s').format(section_id);
 		s.addModalOptions = (section) => {
-			section.tab('general', _('General'));
-			generalFields(section, devices);
+			const { draft, save } = instanceDraft(section.section);
+			section.map.data = draft;
+			section.map.saveInstance = save;
+			instanceFields(section, devices, scripts);
+		};
+		s.handleModalSave = function(modal, ev) {
+			if (this.getPreviousModalMap())
+				return form.GridSection.prototype.handleModalSave.call(this, modal, ev);
+			const saveDraft = modal.data.save;
+			modal.data.save = modal.saveInstance;
+			return form.GridSection.prototype.handleModalSave.call(this, modal, ev)
+				.finally(() => { modal.data.save = saveDraft; });
+		};
+		s.handleModalCancel = function(modal, ev, isSaving) {
+			// LuCI keeps the outer footer when it opens a reflector dialog.
+			if (!isSaving && this.getPreviousModalMap() && modal.addedSection != null) {
+				modal.data.remove('unravel', modal.addedSection);
+				delete modal.addedSection;
+			}
+			return form.GridSection.prototype.handleModalCancel.call(this, modal, ev, isSaving);
 		};
 
 		let o = s.option(form.Flag, 'enabled', _('Enabled'));
 		o.default = '1';
-		o.editable = true;
 		o.modalonly = false;
 
 		for (const { dir, title } of common.DIRECTIONS) {

@@ -3,7 +3,6 @@
 'require dom';
 'require form';
 'require rpc';
-'require uci';
 'require ui';
 
 // The options a script law declares, read from `unravel --config-schema
@@ -38,9 +37,9 @@ const BOOLEANS = dict({
 	'0': '0', 'false': '0', 'no': '0', 'n': '0', 'off': '0', 'disabled': '0'
 });
 
-function scriptValues(section_id) {
+function scriptValues(data, section_id) {
 	const values = dict();
-	for (const [name, value] of Object.entries(uci.get('unravel', section_id) ?? {}))
+	for (const [name, value] of Object.entries(data.get('unravel', section_id) ?? {}))
 		if (name[0] !== '.' && !RESERVED.includes(name))
 			values[name] = value;
 	return values;
@@ -277,7 +276,7 @@ const ScriptOptions = form.Value.extend({
 	renderWidget(section_id) {
 		const container = E('div', { 'style': 'flex:1 1 100%; min-width:0' });
 		this.state[section_id] = { container };
-		const path = uci.get('unravel', section_id, 'path');
+		const path = this.map.data.get('unravel', section_id, 'path');
 		return this.reload(section_id, path).then(() => container);
 	},
 
@@ -291,8 +290,9 @@ const ScriptOptions = form.Value.extend({
 			return Promise.resolve();
 
 		const keepDraft = refresh && state.path === path && (state.kind === 'fields' || state.kind === 'freeform');
+		const data = this.map.data;
 		if (!keepDraft)
-			state.baseline = uci.get('unravel', section_id, 'type') === 'script' ? scriptValues(section_id) : dict();
+			state.baseline = data.get('unravel', section_id, 'type') === 'script' ? scriptValues(data, section_id) : dict();
 		let values = state.baseline;
 		if (keepDraft) {
 			try {
@@ -517,14 +517,15 @@ const ScriptOptions = form.Value.extend({
 		const target = this.section.resolveSection ? this.section.resolveSection(section_id) : section_id;
 		if (target == null)
 			return;
-		const current = scriptValues(target);
+		const data = this.map.data;
+		const current = scriptValues(data, target);
 		for (const name of new Set([...Object.keys(state.baseline), ...Object.keys(values)])) {
 			if (sameValue(values[name], state.baseline[name]) || sameValue(values[name], current[name]))
 				continue;
 			if (name in values)
-				uci.set('unravel', target, name, values[name]);
+				data.set('unravel', target, name, values[name]);
 			else
-				uci.unset('unravel', target, name);
+				data.unset('unravel', target, name);
 		}
 		state.baseline = values;
 	},

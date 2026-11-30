@@ -1,9 +1,10 @@
 # luci-app-unravel
 
 LuCI pages for [unRAVEL](https://github.com/Lochnair/unravel) status and
-configuration. Each named instance has General, Control law, Reflectors,
-Output and Observability tabs. Reflector pool files and the instance's own
-reflectors are configured on the instance that uses them. Optional settings
+configuration. Add and edit named instances in a LuCI dialog with General,
+Control law, Reflectors, Output and Observability tabs. Save stages the
+instance and its reflector edits together. Each instance has its own
+reflector pool files and inline reflectors. Optional settings
 sections show their defaults when absent. Saving a changed setting creates
 its section. Removing an instance also removes its owned sections.
 
