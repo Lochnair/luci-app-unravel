@@ -274,29 +274,22 @@ return view.extend({
 			return;
 		this.controlsKey = key;
 
-		let state;
-		if (!total)
-			state = _('No instances configured');
-		else if (!running)
-			state = _('Stopped');
-		else if (running < total)
-			state = _('%d of %d instances running').format(running, total);
-		else
-			state = _('Running');
+		const state = !running ? _('Stopped') : running === total ? _('Running')
+			: _('%d of %d instances running').format(running, total);
 
-		dom.content(this.controlsEl, E('div', { style: 'display:flex;gap:.5em;flex-wrap:wrap;align-items:center' }, [
+		dom.content(this.controlsEl, [
 			E('span', { style: 'margin-right:auto' }, [
-				E('strong', {}, state), ' · ',
+				...(total > 1 ? [ E('strong', {}, state), ' · ' ] : []),
 				E('span', { style: 'opacity:.75' }, boot ? _('starts at boot') : _('does not start at boot'))
 			]),
 			running ? btn('restart', _('Restart'), 'cbi-button-apply') : '',
 			running ? btn('stop', _('Stop'), 'cbi-button-reset') : btn('start', _('Start'), 'cbi-button-apply'),
 			boot ? btn('disable', _('Disable at boot')) : btn('enable', _('Enable at boot'))
-		]));
+		]);
 	},
 
-	// A tab per configured instance, built once and updated in place.
-	createPane(s) {
+	// Each instance panel is built once and updated in place.
+	createPane(s, tabbed) {
 		const name = s['.name'];
 		const pane = {
 			name,
@@ -345,7 +338,11 @@ return view.extend({
 			pane.reflectors
 		]);
 
-		pane.el = E('div', { 'class': 'cbi-section', 'data-tab': name, 'data-tab-title': name }, [
+		pane.el = E('div', {
+			'class': 'cbi-section',
+			'data-tab': tabbed ? name : null,
+			'data-tab-title': tabbed ? name : null
+		}, [
 			pane.info, pane.message, pane.body
 		]);
 		// Only the shown tab fetches its history and reflectors.
@@ -449,6 +446,7 @@ return view.extend({
 		pane.status = st;
 
 		dom.content(pane.info, [
+			this.panes.length === 1 ? E('strong', {}, pane.name) : '',
 			badge(pane.enabled, st),
 			st ? E('span', { style: 'opacity:.75' }, [
 				_('%s law').format(common.LAW_TITLES[st.law] ?? st.law),
@@ -497,15 +495,21 @@ return view.extend({
 
 	render([ , init ]) {
 		this.init = init;
-		this.controlsEl = E('div', { 'class': 'cbi-section' });
-		this.panes = uci.sections('unravel', 'instance')
-			.filter((s) => !s['.anonymous'])
-			.map((s) => this.createPane(s));
+		this.controlsEl = E('div', {
+			style: 'display:flex;flex:1 1 auto;gap:.5em;flex-wrap:wrap;align-items:center'
+		});
+		const header = E('div', {
+			'class': 'cbi-section',
+			style: 'display:flex;gap:.5em 1em;flex-wrap:wrap;align-items:center'
+		}, [ E('h2', { style: 'margin:0' }, _('unRAVEL')), this.controlsEl ]);
+		const instances = uci.sections('unravel', 'instance').filter((s) => !s['.anonymous']);
+		const tabbed = instances.length > 1;
+		this.panes = instances.map((s) => this.createPane(s, tabbed));
 
 		const map = E('div', { 'class': 'cbi-map' }, E('div', {}, this.panes.map((p) => p.el)));
-		if (this.panes.length)
+		if (tabbed)
 			ui.tabs.initTabGroup(map.firstElementChild.childNodes);
-		else
+		else if (!this.panes.length)
 			map.firstElementChild.appendChild(E('div', { 'class': 'cbi-section' },
 				E('em', {}, _('No instances are configured. Add one on the Instances page.'))));
 
@@ -513,9 +517,8 @@ return view.extend({
 		this.refresh();
 
 		return E([], [
-			E('h2', {}, _('unRAVEL')),
+			header,
 			common.legacyWarning(),
-			this.controlsEl,
 			map
 		]);
 	},
