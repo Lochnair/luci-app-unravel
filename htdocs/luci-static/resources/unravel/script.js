@@ -514,14 +514,17 @@ const ScriptOptions = form.Value.extend({
 		const values = this.values(state);
 		for (const name of state.leftover ?? [])
 			delete values[name];
-		const current = scriptValues(section_id);
+		const target = this.section.resolveSection ? this.section.resolveSection(section_id) : section_id;
+		if (target == null)
+			return;
+		const current = scriptValues(target);
 		for (const name of new Set([...Object.keys(state.baseline), ...Object.keys(values)])) {
 			if (sameValue(values[name], state.baseline[name]) || sameValue(values[name], current[name]))
 				continue;
 			if (name in values)
-				uci.set('unravel', section_id, name, values[name]);
+				uci.set('unravel', target, name, values[name]);
 			else
-				uci.unset('unravel', section_id, name);
+				uci.unset('unravel', target, name);
 		}
 		state.baseline = values;
 	},

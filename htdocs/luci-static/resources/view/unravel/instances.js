@@ -95,19 +95,49 @@ function ownedSection(parent, tab, sectionClass, type, title, description) {
 	const o = parent.taboption(tab, form.SectionValue, '_' + type, sectionClass, type, title, description);
 	const s = o.subsection;
 	s.anonymous = true;
-	s.addremove = true;
+	s.addremove = sectionClass === form.GridSection;
 	const owner = parent.section;
 	s.filter = (section_id) => uci.get('unravel', section_id, 'instance') === owner;
-	if (sectionClass === form.TypedSection) {
-		s.addbtntitle = _('Add settings');
-		s.handleAdd = function() {
-			return this.map.save(() => common.addOwnedSection(type, owner), true);
+
+	return s;
+}
+
+// Give missing settings a form ID without adding anything to UCI.
+function useSettingsDefaults(section, type, owner) {
+	const missing = 'missing-' + type;
+	const storedSections = section.cfgsections.bind(section);
+	let ids;
+	section.cfgsections = () => ids;
+	section.load = function(...args) {
+		const stored = storedSections();
+		ids = stored.length ? stored : [ missing ];
+		return form.TypedSection.prototype.load.apply(this, args);
+	};
+	section.resolveSection = (id) => id === missing ? storedSections()[0] : id;
+
+	for (const option of section.children) {
+		// ScriptOptions reads several UCI keys using its original form ID.
+		if (option instanceof script.ScriptOptions)
+			continue;
+		const write = option.write;
+		option.write = function(id, value) {
+			let target = section.resolveSection(id);
+			if (value === this.default && (target == null || uci.get('unravel', target, this.option) == null))
+				return;
+			if (target == null)
+				target = common.addOwnedSection(type, owner);
+			// The converter requires a selector even when only a SQMA field changed.
+			if (type === 'law' && this.option !== 'type' && uci.get('unravel', target, 'type') == null)
+				uci.set('unravel', target, 'type', 'sqma');
+			return write.call(this, target, value);
 		};
-		s.renderSectionAdd = function() {
-			return this.cfgsections().length ? E([]) : form.TypedSection.prototype.renderSectionAdd.call(this);
+		const remove = option.remove;
+		option.remove = function(id) {
+			const target = section.resolveSection(id);
+			if (target != null)
+				return remove.call(this, target);
 		};
 	}
-	return s;
 }
 
 function flag(s, name, title, def, description) {
@@ -208,6 +238,7 @@ function renderInstance(name, devices, scripts) {
 	s = ownedSection(instance, 'law', form.TypedSection, 'law', null,
 		_('The control law decides the shaper rates from the delay and load measurements.'));
 	common.addLawFields(s, scripts);
+	useSettingsDefaults(s, 'law', name);
 
 	// Reflector selection
 	s = ownedSection(instance, 'reflectors', form.TypedSection, 'reflectors', _('Reflector selection'),
@@ -228,15 +259,17 @@ function renderInstance(name, devices, scripts) {
 		(v == null || v === '' || v[0] === '/') ? true : _('Expecting an absolute path');
 
 	value(s, 'num_reflectors', _('Active reflectors'), '5', 'range(1,255)',
-		_('Reflectors whose measurements feed the law.'));
+		_('Reflectors whose measurements feed the law.')).default = '5';
 
 	o = value(s, 'num_candidates', _('Candidates'), '3', 'uinteger',
 		_('Reflectors probed in the background to replace failing ones. 0 keeps the startup set fixed and disables protocol fallback. Use at least 2 otherwise.'));
+	o.default = '3';
 	o.validate = (section_id, v) =>
 		(v === '1') ? _('One candidate cannot switch protocols; use 0 or at least 2') : true;
 
 	value(s, 'candidate_period', _('Candidate probe interval (s)'), '3', 'and(ufloat,min(0.001))',
-		_('Seconds between probes of each candidate.'));
+		_('Seconds between probes of each candidate.')).default = '3';
+	useSettingsDefaults(s, 'reflectors', name);
 
 	// Output
 	s = ownedSection(instance, 'output', form.TypedSection, 'output', null,
@@ -252,10 +285,12 @@ function renderInstance(name, devices, scripts) {
 
 	o = value(s, 'folder', _('Output folder'), '/tmp/unravel', 'string',
 		_('Statistics and saved law state go under <code>&lt;folder&gt;/&lt;instance&gt;/</code>. Keep it on tmpfs: statistics are written every tick.'));
+	o.default = '/tmp/unravel';
 	o.validate = (section_id, v) =>
 		(v == null || v === '' || v[0] === '/') ? true : _('Expecting an absolute path');
 
 	flag(s, 'suppress_statistics', _('Disable CSV statistics'), '0');
+	useSettingsDefaults(s, 'output', name);
 
 	// Observability
 	s = ownedSection(instance, 'observability', form.TypedSection, 'observability', null,
@@ -272,11 +307,12 @@ function renderInstance(name, devices, scripts) {
 	o.rmempty = false;
 
 	o = value(s, 'port', _('Port'), '8089', 'port');
+	o.default = '8089';
 	o.validate = (section_id, v) => (v === '0') ? _('Must be greater than 0') : true;
 
-	value(s, 'batch_size', _('Batch size'), '25', 'and(uinteger,min(1))');
+	value(s, 'batch_size', _('Batch size'), '25', 'and(uinteger,min(1))').default = '25';
 
-	value(s, 'batch_timeout_ms', _('Batch timeout (ms)'), '100', 'and(uinteger,min(1))');
+	value(s, 'batch_timeout_ms', _('Batch timeout (ms)'), '100', 'and(uinteger,min(1))').default = '100';
 
 	value(s, 'host_tag', _('Host tag'), _('router hostname'), 'string',
 		_('Value of the <code>host</code> tag on every metric.'));
@@ -297,11 +333,12 @@ function renderInstance(name, devices, scripts) {
 		}
 	}
 
+	useSettingsDefaults(s, 'observability', name);
+
 	reflectorSection(instance, 'reflector', _('Reflectors'),
 		_('This instance\'s reflectors, joined by the entries of its pool files. unravel picks the active ones and their replacements from these.'));
 
 	return m.render().then((node) => E([], [
-		E('p', {}, E('a', { href: instancesUrl() }, _('Back to instances'))),
 		common.legacyWarning(),
 		node
 	]));

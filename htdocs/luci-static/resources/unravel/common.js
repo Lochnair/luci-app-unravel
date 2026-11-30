@@ -110,9 +110,8 @@ function addLawFields(s, scripts) {
 	for (const f of SQMA_FIELDS) {
 		const title = f.unit ? '%s (%s)'.format(f.title, f.unit) : f.title;
 		const field = s.option(f.flag ? form.Flag : form.Value, f.name, title, f.description);
-		if (f.flag)
-			field.default = f.default;
-		else {
+		field.default = f.default;
+		if (!f.flag) {
 			field.placeholder = f.default;
 			field.datatype = f.datatype;
 		}

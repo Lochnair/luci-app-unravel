@@ -4,8 +4,8 @@ LuCI pages for [unRAVEL](https://github.com/Lochnair/unravel) status and
 configuration. Each named instance has General, Control law, Reflectors,
 Output and Observability tabs. Reflector pool files and the instance's own
 reflectors are configured on the instance that uses them. Optional settings
-sections can be added from the corresponding tab. Removing an instance also
-removes its owned sections.
+sections show their defaults when absent. Saving a changed setting creates
+its section. Removing an instance also removes its owned sections.
 
 Requires an unRAVEL build with the OpenWrt converter
 (`/usr/libexec/unravel-uci.uc`) and `unravel --config-schema`, from after
