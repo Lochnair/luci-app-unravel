@@ -9,17 +9,16 @@ sections show their defaults when absent. Saving a changed setting creates
 its section. Removing an instance also removes its owned sections.
 
 Requires an unRAVEL build with the OpenWrt converter
-(`/usr/libexec/unravel-uci.uc`) and `unravel --config-schema`, from after
-unravel PRs 122–124. The status page uses `unravel.<name>` on ubus. Graphs
-and the reflector table also depend on the `history` and `reflectors`
-methods. Both pages warn about sections and options from earlier formats,
-which stop every instance from starting, and link to unravel's migration
-notes.
+(`/usr/libexec/unravel-uci.uc`) and `unravel --script-schema`. The status
+page uses `unravel.<name>` on ubus. Graphs and the reflector table also
+depend on the `history` and `reflectors` methods. Both pages warn about
+sections and options from earlier formats, which stop every instance from
+starting, and link to unravel's migration notes.
 
 ## Script laws
 
 The Control law tab reads a script's options from the script itself,
-through `unravel --config-schema --script`, and shows a field for each with
+through `unravel --script-schema`, and shows a field for each with
 its title, unit, description and default. Values are checked against the
 script's bounds and choices before saving. Options left empty stay unset,
 so they follow the script's defaults, including when the script changes
@@ -30,12 +29,12 @@ doesn't declare are listed and removed on save, since unravel won't start
 an instance with them. Use **Reload options** after editing a script.
 
 A table option is shown under its title, and stored as one UCI option per
-field: `download.delay_ms` is `option download_delay_ms`, as the converter
-reads it. Lists of tables, lists of lists, names UCI can't spell and names
-that would stand for two options can only be set in a JSON or TOML
-configuration. The page lists fields it cannot edit and preserves their
-stored values. Rules between options, a script's
-`validate` hook, are only checked by unravel when the service is applied.
+field: `download.delay_ms` is `option download_delay_ms`, as unravel reads
+it under `--uci-json`. Lists of tables, lists of lists, names UCI can't
+spell and names that would stand for two options can only be set in a JSON
+or TOML configuration. The page lists fields it cannot edit and preserves
+their stored values. Rules between options, a script's `validate` hook, are
+only checked by unravel when the service is applied.
 
 Only root-owned scripts that only root can write, in
 `/usr/share/unravel/laws` or `/etc/unravel`, are read, through the

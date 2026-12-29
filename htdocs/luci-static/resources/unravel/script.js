@@ -5,9 +5,9 @@
 'require rpc';
 'require ui';
 
-// The options a script law declares, read from `unravel --config-schema
-// --script` through luci.unravel, edited as the UCI options unravel's OpenWrt
-// converter (/usr/libexec/unravel-uci.uc) turns back into JSON.
+// The options a script law declares, read from `unravel --script-schema`
+// through luci.unravel, edited as the UCI options unravel reads under
+// `--uci-json` (staged by /usr/libexec/unravel-uci.uc).
 
 const callScripts = rpc.declare({
 	object: 'luci.unravel',
@@ -25,7 +25,7 @@ const callSchema = rpc.declare({
 const RESERVED = [ 'instance', 'type', 'path' ];
 const UCI_NAME = /^[A-Za-z0-9_]+$/;
 const SCALARS = [ 'boolean', 'number', 'integer', 'string' ];
-// What the converter converts; anything else reaches unravel as a string.
+// What unravel coerces under `--uci-json`; anything else fails validation.
 const NUMBER = /^-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$/;
 const INTEGER = /^-?[0-9]+$/;
 // Option names and values come from scripts and users, so lookups keyed by
@@ -138,7 +138,7 @@ function show(value) {
 	return `${value}`;
 }
 
-// Convert only the types the UCI converter converts. An untyped list item
+// Convert the types unravel coerces under `--uci-json`. An untyped list item
 // stays a string even when one of its enum choices is a number or boolean.
 function typedValue(node, text) {
 	switch (singleType(node)) {
